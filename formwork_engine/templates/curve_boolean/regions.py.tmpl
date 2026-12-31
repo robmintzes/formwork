@@ -1,0 +1,773 @@
+# -*- coding: utf-8 -*-
+"""Curve Boolean: the regions that lines, arcs and ellipses enclose, without Revit.
+
+``Arrangement`` cuts the curves where they meet and follows the pieces around each region. Curves stay what they are: nothing is replaced by short lines. After Curve Boolean by Rockwell Group Design Technology.
+"""
+from __future__ import absolute_import, division, print_function
+import math
+
+__author__ = {{ author_literal }}
+
+TAU = 2.0 * math.pi
+MOST_CURVES, MOST_EDGES = 200, 4000
+UNCLEAR = u"These curves can't be followed all the way around. Select fewer of them, or draw them more simply."
+
+
+class NoRegions(ValueError):
+    """Why nothing can be made of these curves, in a sentence."""
+
+
+def sub(a, b):
+    return (a[0] - b[0], a[1] - b[1])
+
+
+def cross(a, b):
+    return a[0] * b[1] - a[1] * b[0]
+
+
+def dot(a, b):
+    return a[0] * b[0] + a[1] * b[1]
+
+
+def distance(a, b):
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def unit_frame(center, axes, p):
+    """Solve p - center = x * A + y * B; ellipse points map onto the unit circle."""
+    (ax, ay), (bx, by) = axes
+    dx, dy = p[0] - center[0], p[1] - center[1]
+    determinant = ax * by - ay * bx
+    return ((dx * by - dy * bx) / determinant, (ax * dy - ay * dx) / determinant)
+
+
+def ellipse_angle(center, axes, p):
+    """Parametric angle of p for center + cos(angle) * A + sin(angle) * B."""
+    x, y = unit_frame(center, axes, p)
+    return math.atan2(y, x)
+
+
+def arc_sweep(start, middle, end):
+    """Signed sweep from three parametric angles along one arc."""
+    sweep = (end - start) % TAU
+    if (middle - start) % TAU > sweep:
+        sweep -= TAU
+    return sweep
+
+
+class Segment(object):
+    """A directed line, circular arc, or elliptical arc, carrying its original source index.
+
+    Elliptical arcs pass ``axes=(A, B)``, two perpendicular semi-axis vectors:
+    point(angle) = center + cos(angle) * A + sin(angle) * B. Circular arcs leave axes unset.
+    """
+
+    def __init__(self, a, b, source=0, center=None, sweep=None, axes=None, also=()):
+        self.a, self.b, self.source = tuple(a), tuple(b), source
+        self.also = frozenset(also)                         # the sources of other curves that lie on the same place
+        self.center = tuple(center) if center is not None else None
+        self.sweep = sweep
+        self.axes = (tuple(axes[0]), tuple(axes[1])) if axes is not None else None
+        self._length = None
+        self._bounds = None
+        if self.center is None:
+            self.radius = None
+            self.start = None
+            self.scale = None
+        elif self.axes is None:
+            self.radius = distance(self.a, self.center)
+            self.scale = self.radius
+            self.start = math.atan2(a[1] - center[1], a[0] - center[0])
+            if self.radius <= 0 or not sweep or abs(sweep) > TAU + 1e-8:
+                raise NoRegions(u"One of the arcs has no radius or no length.")
+        else:
+            self.radius = None
+            first, second = self.axes
+            self.scale = max(math.hypot(*first), math.hypot(*second))
+            if (not self.scale or abs(cross(first, second)) <= 1e-12 * self.scale ** 2
+                    or not sweep or abs(sweep) > TAU + 1e-8):
+                raise NoRegions(u"One of the ellipses has no radius or no length.")
+            self.start = ellipse_angle(self.center, self.axes, self.a)
+
+    @property
+    def length(self):
+        if self.center is None:
+            return distance(self.a, self.b)
+        if self.axes is None:
+            return self.radius * abs(self.sweep)
+        if self._length is None:
+            # Composite Simpson; elliptical arc length has no closed form.
+            count = 2 * max(8, int(math.ceil(abs(self.sweep) / (math.pi / 128))))
+            step = self.sweep / count
+            total = self._speed(self.start) + self._speed(self.start + self.sweep)
+            for i in range(1, count):
+                total += (4 if i % 2 else 2) * self._speed(self.start + i * step)
+            self._length = abs(step) * total / 3
+        return self._length
+
+    def _speed(self, angle):
+        (ax, ay), (bx, by) = self.axes
+        return math.hypot(-math.sin(angle) * ax + math.cos(angle) * bx,
+                          -math.sin(angle) * ay + math.cos(angle) * by)
+
+    def _at_angle(self, angle):
+        if self.axes is None:
+            return (self.center[0] + self.radius * math.cos(angle),
+                    self.center[1] + self.radius * math.sin(angle))
+        (ax, ay), (bx, by) = self.axes
+        c, s = math.cos(angle), math.sin(angle)
+        return (self.center[0] + c * ax + s * bx, self.center[1] + c * ay + s * by)
+
+    def point(self, t):
+        if t == 0:
+            return self.a
+        if t == 1:
+            return self.b
+        if self.center is None:
+            return (self.a[0] + t * (self.b[0] - self.a[0]),
+                    self.a[1] + t * (self.b[1] - self.a[1]))
+        return self._at_angle(self.start + t * self.sweep)
+
+    def tangent(self, t=0):
+        if self.center is None:
+            return sub(self.b, self.a)
+        angle = self.start + self.sweep * t
+        if self.axes is None:
+            return (-math.sin(angle) * self.sweep,
+                    math.cos(angle) * self.sweep)
+        (ax, ay), (bx, by) = self.axes
+        return ((-math.sin(angle) * ax + math.cos(angle) * bx) * self.sweep,
+                (-math.sin(angle) * ay + math.cos(angle) * by) * self.sweep)
+
+    def bounds(self):
+        """Padded axis-aligned box; a cheap reject before curved intersection searches."""
+        if self._bounds is None:
+            points = self.samples()
+            pad = (self.scale or 0.0) * 2e-3
+            self._bounds = (min(p[0] for p in points) - pad, min(p[1] for p in points) - pad,
+                            max(p[0] for p in points) + pad, max(p[1] for p in points) + pad)
+        return self._bounds
+
+    def parameter(self, p, tol):
+        if self.center is None:
+            direction = sub(self.b, self.a)
+            square = dot(direction, direction)
+            if not square:
+                return None
+            t = dot(sub(p, self.a), direction) / square
+        else:
+            if self.axes is None:
+                if abs(distance(p, self.center) - self.radius) > tol:
+                    return None
+                angle = math.atan2(p[1] - self.center[1], p[0] - self.center[0])
+            else:
+                # Off-curve points are rejected by the distance check below.
+                angle = self._nearest_angle(p)
+            delta = ((angle - self.start) % TAU if self.sweep > 0
+                     else -((self.start - angle) % TAU))
+            t = delta / self.sweep
+            if distance(p, self.a) <= tol:
+                t = 0.0
+            elif distance(p, self.b) <= tol:
+                t = 1.0
+        margin = tol / max(self.length, tol)
+        if -margin <= t <= 1 + margin:
+            t = max(0.0, min(1.0, t))
+            if distance(p, self.point(t)) <= tol:
+                return t
+        return None
+
+    def _nearest_angle(self, p):
+        """Of an ellipse. On a flat one, the parametric angle of a point that is a little off is another than that of the nearest point."""
+        angle = ellipse_angle(self.center, self.axes, p)
+        for _ in range(3):
+            off, way = sub(self._at_angle(angle), p), (self._at_angle(angle + math.pi / 2)[0] - self.center[0], self._at_angle(angle + math.pi / 2)[1] - self.center[1])
+            slope = dot(way, way) - dot(off, sub(self._at_angle(angle), self.center))
+            if slope <= 0:
+                break
+            angle -= dot(off, way) / slope
+        return angle
+
+    def at_distance(self, far):
+        """The parameter of the point that is as far from the first end. Of a quarter turn at most, on which the distance only grows."""
+        if self.center is None:
+            return far / self.length
+        if self.axes is None:
+            return 2 * math.asin(min(1.0, far / (2 * self.radius))) / abs(self.sweep)
+        low, high = 0.0, 1.0
+        for _ in range(20):
+            middle = (low + high) / 2
+            low, high = (middle, high) if distance(self.a, self.point(middle)) < far else (low, middle)
+        return high
+
+    def portion(self, t0, t1):
+        return Segment(self.point(t0), self.point(t1), self.source, self.center,
+                       self.sweep * (t1 - t0) if self.center is not None else None, self.axes, self.also)
+
+    def reverse(self):
+        return Segment(self.b, self.a, self.source, self.center,
+                       -self.sweep if self.center is not None else None, self.axes, self.also)
+
+    def between(self, a, b):
+        """The same curve with these ends, which are where its own are, but for the last digits."""
+        return Segment(a, b, self.source, self.center, self.sweep, self.axes, self.also)
+
+    def _direction(self, t):
+        """The angle of the tangent, counted on beyond a full turn. On an ellipse it turns fastest at the pointed ends."""
+        angle = self.start + self.sweep * t
+        if self.axes is None:
+            return angle
+        x, y = [math.hypot(*axis) for axis in self.axes]
+        off = math.atan2(x * math.sin(angle), y * math.cos(angle)) - math.atan2(math.sin(angle), math.cos(angle))
+        return angle + (off + math.pi) % TAU - math.pi
+
+    def quarters(self, start, end):
+        """Parameters between two others, so that no piece turns by more than a quarter: then it only gets further away from where it begins."""
+        if self.center is None:
+            return []
+        first, whole = self._direction(start), abs(self._direction(end) - self._direction(start))
+        count = int(math.ceil(whole / (math.pi / 2) - 1e-9))
+        found = []
+        for part in range(1, count):
+            low, high = start, end
+            for _ in range(45 if self.axes is not None else 0):
+                middle = (low + high) / 2
+                low, high = (middle, high) if abs(self._direction(middle) - first) < whole * part / count else (low, middle)
+            found.append(high if self.axes is not None else start + (end - start) * part / count)
+        return found
+
+    def goes_on_in(self, other):
+        """Whether another piece of the same curve follows, in the same direction."""
+        return self.source == other.source and (dot(self.tangent(), other.tangent()) if self.center is None else self.sweep * other.sweep) > 0
+
+    def with_next(self, other):
+        return Segment(self.a, other.b, self.source, self.center, self.sweep + other.sweep if self.center is not None else None, self.axes, self.also | other.also)
+
+    def area(self):
+        if self.center is None:
+            return cross(self.a, self.b) / 2.0
+        cx, cy = self.center
+        # Green's theorem: cross(P, P') integrates to cross(center, b - a) + cross(A, B) * sweep.
+        swept = (self.radius ** 2 if self.axes is None else cross(self.axes[0], self.axes[1]))
+        return (cx * (self.b[1] - self.a[1]) - cy * (self.b[0] - self.a[0])
+                + swept * self.sweep) / 2.0
+
+    def samples(self, max_angle=math.pi / 48):
+        count = (max(2, int(math.ceil(abs(self.sweep) / max_angle)))
+                 if self.center is not None else 1)
+        return [self.point(i / count) for i in range(count + 1)]
+
+    def winding(self, p):
+        """Exact horizontal-ray crossings; arcs split at their vertical extrema."""
+        if self.center is None:
+            up, down = self.a[1] <= p[1] < self.b[1], self.b[1] <= p[1] < self.a[1]
+            if not (up or down) or self.a[0] + (p[1] - self.a[1]) * (self.b[0] - self.a[0]) / (self.b[1] - self.a[1]) <= p[0]:
+                return 0
+            return 1 if up else -1
+        cuts = [0.0, 1.0]
+        # y(angle) peaks where its derivative vanishes: pi/2 for circles,
+        # atan2(B.y, A.y) for ellipses; the opposite extreme is half a turn away.
+        first = (math.pi / 2 if self.axes is None
+                 else math.atan2(self.axes[1][1], self.axes[0][1]))
+        for angle in (first, first + math.pi):
+            q = self._at_angle(angle)
+            t = self.parameter(q, self.scale * 1e-10 + 1e-12)
+            if t is not None and 0 < t < 1:
+                cuts.append(t)
+        total = 0
+        cuts.sort()
+        for lo, hi in zip(cuts, cuts[1:]):
+            a, b = self.point(lo), self.point(hi)
+            up = a[1] <= p[1] < b[1]
+            down = b[1] <= p[1] < a[1]
+            if not (up or down):
+                continue
+            for _ in range(45):
+                mid = (lo + hi) / 2
+                y = self.point(mid)[1]
+                if (y < p[1]) == up:
+                    lo = mid
+                else:
+                    hi = mid
+            if self.point((lo + hi) / 2)[0] > p[0]:
+                total += 1 if up else -1
+        return total
+
+
+def chord(start, end, radius):
+    """Where a line through two points meets a circle around (0, 0), or its point that is nearest to the center when it doesn't. It goes by the point of the line that is nearest to the center, so that it is as exact for a line that begins a mile away."""
+    along = sub(end, start)
+    length = math.hypot(*along)
+    if not length:
+        return []
+    along = along[0] / length, along[1] / length
+    off = cross(along, start)
+    half = math.sqrt(max(0.0, radius ** 2 - off ** 2))
+    return [(side * half * along[0] - off * along[1], side * half * along[1] + off * along[0]) for side in (-1, 1)]
+
+
+def is_within(a, b):
+    """Whether a box (left, low, right, high) is inside of another one. Those of round curves are a little larger than the curves."""
+    more = 0.01 * max(b[2] - b[0], b[3] - b[1])
+    return a[0] >= b[0] - more and a[1] >= b[1] - more and a[2] <= b[2] + more and a[3] <= b[3] + more
+
+
+def apart(a, b, tolerance):
+    """Whether two boxes (left, low, right, high) don't touch."""
+    return a[0] > b[2] + tolerance or b[0] > a[2] + tolerance or a[1] > b[3] + tolerance or b[1] > a[3] + tolerance
+
+
+def intersections(a, b, tol):
+    """Intersection points including overlap endpoints; no chord approximations."""
+    if apart(a.bounds(), b.bounds(), tol):
+        return []
+    points, ends = [], (a.a, a.b, b.a, b.b)
+    if a.center is None and b.center is None:
+        u, v = sub(a.b, a.a), sub(b.b, b.a)
+        denominator = cross(u, v)
+        if abs(denominator) > 1e-12 * a.length * b.length:
+            t = cross(sub(b.a, a.a), v) / denominator
+            points.append(a.point(t))
+    elif a.axes is not None or b.axes is not None:
+        points.extend(_ellipse_candidates(a, b, tol))
+    elif a.center is None or b.center is None:
+        line, arc = (a, b) if a.center is None else (b, a)
+        points.extend((arc.center[0] + x, arc.center[1] + y) for x, y in chord(sub(line.a, arc.center), sub(line.b, arc.center), arc.radius))
+    else:
+        delta = sub(b.center, a.center)
+        d = math.hypot(*delta)
+        if d > tol and d <= a.radius + b.radius + tol and d >= abs(a.radius - b.radius) - tol:
+            along = (a.radius ** 2 - b.radius ** 2 + d ** 2) / (2 * d)
+            height2 = a.radius ** 2 - along ** 2
+            if height2 >= -tol * max(a.radius, b.radius):
+                h = math.sqrt(max(0.0, height2))
+                base = (a.center[0] + along * delta[0] / d,
+                        a.center[1] + along * delta[1] / d)
+                points.extend([(base[0] - h * delta[1] / d, base[1] + h * delta[0] / d),
+                               (base[0] + h * delta[1] / d, base[1] - h * delta[0] / d)])
+    found = []             # [(its parameter on a, point, whether it is an end of one of them)]
+    for number, p in enumerate(ends + tuple(points)):
+        t = a.parameter(p, tol)
+        if t is not None and b.parameter(p, tol) is not None and not any(distance(p, q) <= tol for _, q, _ in found):
+            found.append((t, p, number < len(ends)))
+    # Where two curves only touch, such as a side and the round corner after it, the last digits decide whether they cross
+    # twice or not at all. Between two such points they are as good as one curve, and one place is enough: an end, or else
+    # the middle, which is where they touch, and where a third curve through that point meets them.
+    contacts = []
+    for t, p, is_end in sorted(found):
+        if contacts and _is_one(a, b, contacts[-1][-1][0], t, tol):
+            contacts[-1].append((t, p, is_end))
+        else:
+            contacts.append([(t, p, is_end)])
+    if len(contacts) > 1 and distance(a.a, a.b) <= tol and _is_one(a, b, contacts[-1][-1][0], contacts[0][0][0] + 1, tol):
+        contacts[0] = contacts.pop() + contacts[0]          # over the seam
+    return [p for contact in contacts for p in [q for _, q, is_end in contact if is_end] or [_middle(a, contact)]]
+
+
+def _middle(a, contact):
+    start, end = contact[0][0], contact[-1][0]
+    return contact[0][1] if len(contact) == 1 else a.point((start + (end + (1 if end < start else 0) - start) / 2) % 1.0)
+
+
+def _is_one(a, b, start, end, tol):
+    """Whether two curves are the same between two points next to each other where they meet, by the parameters on the first one, which can go on beyond its seam. If they only met half way, that would be such a point, too."""
+    return b.parameter(a.point((start + end) / 2 % 1.0), tol) is not None
+
+
+def _local(ellipse, p):
+    return unit_frame(ellipse.center, ellipse.axes, p)
+
+
+def _conic(curve):
+    """(center, C, S, M): point(angle) = center + cos C + sin S, and the curve is d.M.d = 1."""
+    if curve.axes is None:
+        r = curve.radius
+        first, second = (r, 0.0), (0.0, r)
+    else:
+        first, second = curve.axes
+    (ax, ay), (bx, by) = first, second
+    det = ax * by - ay * bx
+    i00, i01, i10, i11 = by / det, -bx / det, -ay / det, ax / det
+    matrix = (i00 * i00 + i10 * i10, i00 * i01 + i10 * i11, i01 * i01 + i11 * i11)
+    return curve.center, first, second, matrix
+
+
+def _quad(matrix, u, v):
+    m00, m01, m11 = matrix
+    return u[0] * m00 * v[0] + m01 * (u[0] * v[1] + u[1] * v[0]) + u[1] * m11 * v[1]
+
+
+def _distance_to_conic(curve, p):
+    """First-order distance from p to the full circle or ellipse: |F| / |grad F|."""
+    center, first, second, matrix = _conic(curve)
+    d = sub(p, center)
+    m00, m01, m11 = matrix
+    gradient = (2 * (m00 * d[0] + m01 * d[1]), 2 * (m01 * d[0] + m11 * d[1]))
+    norm = math.hypot(*gradient)
+    return abs(_quad(matrix, d, d) - 1.0) / norm if norm else float("inf")
+
+
+def same_conic(a, b, tol):
+    """True when two curved segments lie on one circle or ellipse (an overlap, not crossings)."""
+    if a.center is None or b.center is None or distance(a.center, b.center) > tol:
+        return False
+    return (all(_distance_to_conic(b, a._at_angle(i * TAU / 16)) <= tol for i in range(16))
+            and all(_distance_to_conic(a, b._at_angle(i * TAU / 16)) <= tol for i in range(16)))
+
+
+def _poly_roots(coefficients):
+    """All complex roots of a polynomial (ascending coefficients, nonzero leading term).
+
+    Durand-Kerner iteration; plain complex arithmetic so it runs under IronPython 2.7.
+    """
+    degree = len(coefficients) - 1
+    lead = coefficients[-1]
+    monic = [c / lead for c in coefficients]
+    bound = 1.0 + max(abs(c) for c in monic[:-1])
+    roots = [bound * complex(0.4, 0.9) ** k for k in range(degree)]
+    for _ in range(800):
+        largest = 0.0
+        for i in range(degree):
+            z = roots[i]
+            value = 0j
+            for c in reversed(monic):
+                value = value * z + c
+            product = 1 + 0j
+            for j in range(degree):
+                if j != i:
+                    product *= z - roots[j]
+            if product == 0:
+                product = complex(1e-300, 0)
+            step = value / product
+            roots[i] = z - step
+            largest = max(largest, abs(step))
+        if largest <= 1e-16 * bound:
+            break
+    return roots
+
+
+def _curved_candidates(walker, other):
+    """Parametric angles on walker's full conic where it meets other's full conic.
+
+    Substituting walker's point(angle) into other's conic equation gives
+    g = k0 + k1 cos + k2 sin + k3 cos2 + k4 sin2, a quartic in tan(angle / 2). All four
+    roots are found, so close pairs of crossings and touches are never skipped. Near-real
+    roots are polished with Newton on g, then on g' (a touch is a double root, where g
+    has an extremum). Callers verify each point against both curves.
+    """
+    center, first, second, _ = _conic(walker)
+    other_center, _, _, matrix = _conic(other)
+    offset = sub(center, other_center)
+
+    def coefficients(c_axis, s_axis):
+        dmd, cmc, sms = _quad(matrix, offset, offset), _quad(matrix, c_axis, c_axis), _quad(matrix, s_axis, s_axis)
+        return (dmd + (cmc + sms) / 2 - 1.0, 2 * _quad(matrix, offset, c_axis), 2 * _quad(matrix, offset, s_axis),
+                (cmc - sms) / 2, _quad(matrix, c_axis, s_axis))
+
+    k = coefficients(first, second)
+
+    def g(angle, order=0):
+        c, s, c2, s2 = math.cos(angle), math.sin(angle), math.cos(2 * angle), math.sin(2 * angle)
+        if order == 0:
+            return k[0] + k[1] * c + k[2] * s + k[3] * c2 + k[4] * s2
+        if order == 1:
+            return -k[1] * s + k[2] * c - 2 * k[3] * s2 + 2 * k[4] * c2
+        return -k[1] * c - k[2] * s - 4 * k[3] * c2 - 4 * k[4] * s2
+
+    # Rotate the parameter origin so angle = shift + pi (tan = infinity) is far from a root.
+    shift = max((i * TAU / 16 for i in range(16)), key=lambda angle: abs(g(angle + math.pi)))
+    c0, s0 = math.cos(shift), math.sin(shift)
+    rotated_c = (first[0] * c0 + second[0] * s0, first[1] * c0 + second[1] * s0)
+    rotated_s = (-first[0] * s0 + second[0] * c0, -first[1] * s0 + second[1] * c0)
+    r = coefficients(rotated_c, rotated_s)
+    poly = [r[0] + r[1] + r[3], 2 * r[2] + 4 * r[4], 2 * r[0] - 6 * r[3], 2 * r[2] - 4 * r[4], r[0] - r[1] + r[3]]
+    if not any(poly) or abs(poly[-1]) <= 1e-14 * max(abs(c) for c in poly):
+        return []
+    angles = []
+    for root in _poly_roots(poly):
+        if abs(root.imag) > 1e-3 * (1 + abs(root)):
+            continue
+        angle = shift + 2 * math.atan(root.real)
+        best = angle
+        for order in (0, 1):
+            trial = angle
+            for _ in range(50):
+                slope = g(trial, order + 1)
+                if not slope:
+                    break
+                step = g(trial, order) / slope
+                trial -= step
+                if abs(step) < 1e-15:
+                    break
+            if abs(g(trial)) < abs(g(best)) and abs(trial - angle) < .5:
+                best = trial
+        angles.append(best)
+    return angles
+
+
+def _ellipse_candidates(a, b, tol):
+    """Candidate points where an ellipse meets a line, arc, or ellipse.
+
+    Lines are solved exactly in the ellipse's unit-circle frame; curved pairs by the
+    quartic in _curved_candidates, walked from both curves. intersections() verifies
+    every candidate against both curves, so a spurious candidate is never kept.
+    """
+    if a.center is None or b.center is None:
+        line, ellipse = (a, b) if a.center is None else (b, a)
+        (ax, ay), (bx, by) = ellipse.axes
+        return [(ellipse.center[0] + x * ax + y * bx, ellipse.center[1] + x * ay + y * by) for x, y in chord(_local(ellipse, line.a), _local(ellipse, line.b), 1.0)]
+    if same_conic(a, b, tol):
+        # Shared-curve overlaps split only at endpoints and shared cuts (see Arrangement).
+        return []
+    return ([a._at_angle(angle) for angle in _curved_candidates(a, b)]
+            + [b._at_angle(angle) for angle in _curved_candidates(b, a)])
+
+
+def joined(loop):
+    """The pieces of one curve that follow each other as one again: they were only cut where other curves meet them. A whole circle or ellipse comes in two halves, because Revit wants two ends that differ."""
+    made = []
+    for edge in loop:
+        if made and made[-1].goes_on_in(edge):
+            made[-1] = made[-1].with_next(edge)
+        else:
+            made.append(edge)
+    if len(made) > 1 and made[-1].goes_on_in(made[0]):
+        made[0] = made.pop().with_next(made[0])
+    return [made[0].portion(0, .5), made[0].portion(.5, 1)] if len(made) == 1 else made
+
+
+def closed(loop):
+    """The same edges, each beginning at the very point where the one before ends. In the last digits, the ends of two curves differ, and then nobody can count how often a line crosses them."""
+    return [edge.between(loop[at - 1].b, edge.b) for at, edge in enumerate(loop)]
+
+
+def box_of(loop):
+    boxes = [edge.bounds() for edge in loop]
+    return min(box[0] for box in boxes), min(box[1] for box in boxes), max(box[2] for box in boxes), max(box[3] for box in boxes)
+
+
+def inside(loop, p):
+    """Whether a point is inside of a loop whose edges are ``closed``."""
+    return sum(edge.winding(p) for edge in loop) != 0
+
+
+class Region(object):
+    def __init__(self, outer, halfedges):
+        self.outer, self.halfedges, self.box = outer, halfedges, box_of(outer)
+        self.holes = []
+        self.hole_halfedges = []
+
+    @property
+    def area(self):
+        return sum(s.area() for s in self.outer) + sum(s.area() for h in self.holes for s in h)
+
+    def contains(self, p):
+        return inside(self.outer, p) and not any(inside(h, p) for h in self.holes)
+
+    def label_point(self):
+        points = [point for edge in self.outer for point in edge.samples()]
+        center = ((min(p[0] for p in points) + max(p[0] for p in points)) / 2,
+                  (min(p[1] for p in points) + max(p[1] for p in points)) / 2)
+        if self.contains(center):
+            return center
+        for edge in self.outer:
+            for scale in (.1, .01, .001, .00001):
+                point = Arrangement._left_sample(edge, edge.length * scale)
+                if self.contains(point):
+                    return point
+        return self.outer[0].point(.5)
+
+
+class Arrangement(object):
+    """Directed-edge faces, nested holes, and region-union boundary cancellation."""
+
+    def __init__(self, sources, tolerance=1e-7, max_edges=MOST_EDGES):
+        self.tolerance = tolerance
+        if not sources or len(sources) > MOST_CURVES:
+            raise NoRegions(u"Select up to {} curves at a time.".format(MOST_CURVES))
+        if any(s.length <= tolerance for s in sources):
+            raise NoRegions(u"One of the curves is too short to follow. Delete it, or select the others only.")
+        cuts = [[0.0, 1.0] for _ in sources]
+        for i, a in enumerate(sources):
+            for j in range(i):
+                for p in intersections(a, sources[j], tolerance):
+                    cuts[i].append(a.parameter(p, tolerance))
+                    cuts[j].append(sources[j].parameter(p, tolerance))
+        self.nodes, self.near, self.edges, self.ends = [], {}, [], []
+        seen = {}
+        for source, ts in zip(sources, cuts):
+            ordered = [0.0]
+            for t in sorted(ts):
+                # The end of a whole circle is its beginning again, so there the way counts and not the distance.
+                if distance(source.point(t), source.point(ordered[-1])) > tolerance or (t - ordered[-1]) * source.length > 10 * tolerance:
+                    ordered.append(t)
+            ordered = sorted(ordered + [t for lo, hi in zip(ordered, ordered[1:]) for t in source.quarters(lo, hi)])
+            for lo, hi in zip(ordered, ordered[1:]):
+                edge = source.portion(lo, hi)
+                n0, n1 = self._node(edge.a), self._node(edge.b)
+                edge = edge.between(self.nodes[n0], self.nodes[n1])
+                if n0 == n1:
+                    raise NoRegions(u"Two curves meet at almost the same place twice. Move one of them a little.")
+                key = tuple(sorted((n0, n1)))
+                twin = next((self.edges[k] for k in seen.get(key, []) if distance(edge.point(.5), self.edges[k].point(.5)) <= tolerance), None)
+                if twin is not None:
+                    twin.also |= frozenset([edge.source]) - frozenset([twin.source])
+                    continue
+                seen.setdefault(key, []).append(len(self.edges))
+                self.edges.append(edge)
+                self.ends.append((n0, n1))
+                if len(self.edges) > max_edges:
+                    raise NoRegions(u"These curves cross each other too often. Select fewer of them.")
+        self.outgoing = [[] for _ in self.nodes]
+        for i, (a, b) in enumerate(self.ends):
+            self.outgoing[a].append(2 * i)
+            self.outgoing[b].append(2 * i + 1)
+        # Peel dangling branches; they never bound an enclosed region.
+        active = set(range(len(self.edges)))
+        changed = True
+        while changed:
+            changed = False
+            for choices in self.outgoing:
+                available = [h for h in choices if h // 2 in active]
+                if len(available) == 1:
+                    active.remove(available[0] // 2)
+                    changed = True
+        for choices in self.outgoing:
+            choices[:] = [h for h in choices if h // 2 in active]
+            if len(choices) > 2:
+                self._put_in_order(choices)
+        visited, cycles = set(), []
+        for edge_index in sorted(active):
+            for seed in (2 * edge_index, 2 * edge_index + 1):
+                if seed in visited:
+                    continue
+                hs, current = [], seed
+                while current not in visited:
+                    visited.add(current)
+                    hs.append(current)
+                    choices = self.outgoing[self.end_node(current)]
+                    current = choices[(choices.index(current ^ 1) - 1) % len(choices)]
+                if current != seed:
+                    raise NoRegions(UNCLEAR)
+                loop = [self.directed(h) for h in hs]
+                area = sum(s.area() for s in loop)
+                if abs(area) > tolerance ** 2:
+                    cycles.append((area, hs, loop))
+        self.regions = [Region(loop, hs) for area, hs, loop in cycles if area > 0]
+        parts = self._parts(active)
+        for area, hs, loop in cycles:
+            if area >= 0:
+                continue
+            # A clockwise boundary goes around an island: all that hangs together. It is a hole of the smallest region of
+            # another island that it lies in. The two don't meet anywhere, so any of its points tells.
+            own, sample, box = parts[self.end_node(hs[0])], loop[0].point(.5), box_of(loop)
+            owners = [r for r in self.regions if parts[self.end_node(r.halfedges[0])] != own and is_within(box, r.box) and inside(r.outer, sample)]
+            if owners:
+                owner = min(owners, key=lambda r: sum(s.area() for s in r.outer))
+                owner.holes.append(loop)
+                owner.hole_halfedges.append(hs)
+        self.regions.sort(key=lambda r: (-r.area, r.outer[0].a))
+        if not self.regions:
+            raise NoRegions(u"These curves don't enclose an area. Look for gaps where they should meet.")
+
+    def _node(self, p):
+        x, y = [int(math.floor(value / (2 * self.tolerance))) for value in p]
+        for cell in [(x + i, y + j) for i in (-1, 0, 1) for j in (-1, 0, 1)]:
+            for i in self.near.get(cell, ()):
+                if distance(p, self.nodes[i]) <= self.tolerance:
+                    return i
+        self.nodes.append(p)
+        self.near.setdefault((x, y), []).append(len(self.nodes) - 1)
+        return len(self.nodes) - 1
+
+    def _put_in_order(self, choices):
+        """Sort the half-edges that leave a place counterclockwise: by where each one crosses a circle around it, which none of them ends within. Curves that touch leave in the same direction, but there they are apart."""
+        there = dict((h, self.directed(h)) for h in choices)
+        far = min(distance(edge.a, edge.b) for edge in there.values()) * .9
+        angles = {}
+        for h, edge in there.items():
+            x, y = sub(edge.point(edge.at_distance(far)), edge.a)
+            angles[h] = math.atan2(y, x)
+        choices.sort(key=angles.get)
+        there = [angles[h] for h in choices]
+        if any(b - a < 4 * self.tolerance / far for a, b in zip(there, there[1:] + [there[0] + TAU])):
+            raise NoRegions(u"Two curves run so close to each other that it isn't clear where an area ends. Move them apart, or delete one.")
+
+    def _parts(self, active):
+        """[for each node, the number of the island it belongs to]"""
+        parts = list(range(len(self.nodes)))
+
+        def first(i):
+            while parts[i] != i:
+                parts[i] = parts[parts[i]]
+                i = parts[i]
+            return i
+        for edge in active:
+            a, b = self.ends[edge]
+            parts[first(a)] = first(b)
+        return [first(i) for i in range(len(parts))]
+
+    def directed(self, h):
+        return self.edges[h // 2].reverse() if h % 2 else self.edges[h // 2]
+
+    def end_node(self, h):
+        return self.ends[h // 2][0 if h % 2 else 1]
+
+    @staticmethod
+    def _left_sample(edge, offset):
+        p, tangent = edge.point(.5), edge.tangent(.5)
+        length = math.hypot(*tangent)
+        return (p[0] - tangent[1] * offset / length,
+                p[1] + tangent[0] * offset / length)
+
+    def _walks(self, selected):
+        """The half-edges around these regions together, as closed walks. What has one of them on either side is no boundary."""
+        boundary = set()
+        for i in selected:
+            r = self.regions[i]
+            for h in r.halfedges + [h for hs in r.hole_halfedges for h in hs]:
+                if h ^ 1 in boundary:
+                    boundary.remove(h ^ 1)
+                else:
+                    boundary.add(h)
+        while boundary:
+            seed = min(boundary)
+            walk, h = [], seed
+            while True:
+                boundary.remove(h)
+                walk.append(h)
+                choices = self.outgoing[self.end_node(h)]
+                turn = choices.index(h ^ 1)
+                h = next((each for each in [choices[(turn - step) % len(choices)] for step in range(1, len(choices) + 1)] if each == seed or each in boundary), None)
+                if h == seed:
+                    break
+                if h is None:
+                    raise NoRegions(UNCLEAR)
+            yield walk
+
+    def _loops(self, walk):
+        """A walk that comes by the same place twice, as the loops that it is made of: Revit takes none that touches itself."""
+        there, places = [], [self.end_node(walk[0] ^ 1)]
+        for h in walk:
+            there.append(h)
+            place = self.end_node(h)
+            if place in places:
+                at = places.index(place)
+                yield [self.directed(each) for each in there[at:]]
+                del there[at:], places[at + 1:]
+            else:
+                places.append(place)
+
+    def region_groups(self, selected, combine=True):
+        """[[an outline, then its holes]]: for all of these regions together, one for each island, or for each region by itself."""
+        groups = []
+        for numbers in [sorted(set(selected))] if combine else [[i] for i in sorted(set(selected))]:
+            loops = [loop for walk in self._walks(numbers) for loop in self._loops(walk)]
+            islands = [[loop] for loop in loops if sum(edge.area() for edge in loop) > 0]
+            for hole in (loop for loop in loops if sum(edge.area() for edge in loop) < 0):
+                around = [island for island in islands if inside(island[0], hole[0].point(.5))]
+                if not around:
+                    raise NoRegions(UNCLEAR)
+                min(around, key=lambda island: sum(edge.area() for edge in island[0])).append(hole)
+            groups += islands
+        return [[joined(loop) for loop in island] for island in groups]

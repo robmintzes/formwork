@@ -130,6 +130,7 @@
     "array-along-path",
     "spline-to-arcs",
     "segment-slicer",
+    "curve-boolean",
     "inplace-to-loadable",
     "replace-element",
     "copy-filters",

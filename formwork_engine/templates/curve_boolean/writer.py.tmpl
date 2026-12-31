@@ -1,0 +1,155 @@
+# -*- coding: utf-8 -*-
+"""Curve Boolean: making the lines or the regions, in one step that Undo takes back."""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+from System.Collections.Generic import List
+from {{ package }}.changes import Refused, in_one_step, in_transaction, refused
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.line_elements import Replacement, attached_to, in_words, out_of_reach
+from {{ package }}.log import log
+import {{ ns }}_boolean_curves as curves
+import {{ ns }}_boolean_offsets as offsets
+import {{ ns }}_boolean_plan as plans
+
+__author__ = {{ author_literal }}
+
+SAME_PLACE = 0.001              # feet
+DOUBLED = u"Some of the selected curves lie on each other, and the new lines can only have the settings of one of them."
+
+
+def _edges(made):
+    return [edge for _, group in made for loop in group for edge in loop]
+
+
+def _is_driven(doc, element):
+    return doc.IsFamilyDocument and any(doc.FamilyManager.GetAssociatedFamilyParameter(parameter) is not None for parameter in element.Parameters)
+
+
+def _lose_settings(doc, selected, edges):
+    """Whether curves lie on each other that don't look the same: only one of them has a say in the new line. In a family there is more to it than the style, so there it always counts."""
+    style = [None if element.LineStyle is None else eid_int(element.LineStyle.Id) for element in selected.elements]
+    return any(edge.also and (doc.IsFamilyDocument or any(style[other] != style[edge.source] for other in edge.also)) for edge in edges)
+
+
+def why_kept(doc, selected, made, settings):
+    """Why the curves that were selected can't be deleted, in a sentence, or ""."""
+    elements, edges = selected.elements, _edges(made) if settings["output"] == plans.LINES else []
+    for element in elements:
+        if element.Pinned:
+            return u"One of them is pinned."
+        if element.GroupId != DB.ElementId.InvalidElementId:
+            return u"One of them is in a group."
+        reason = out_of_reach(doc, element)
+        if reason:
+            return u"One of them is {}".format(reason)
+        if element.SupportsTangentLocks and (element.HasTangentLocks(0) or element.HasTangentLocks(1)):
+            return u"One of them is locked to stay tangent to its neighbor."
+    drawn = set(edge.source for edge in edges)
+    if any(number not in drawn and _is_driven(doc, element) for number, element in enumerate(elements)):
+        return u"One of them is driven by a family parameter, and nothing new would be."
+    if _lose_settings(doc, selected, edges):
+        return DOUBLED
+    ids = set(eid_int(element.Id) for element in elements)
+    for element in elements:
+        attached = attached_to(doc, element)
+        if attached["ids"] - attached["hidden"] - ids:
+            return u"Revit would delete what hangs on them: {}.".format(in_words(attached))
+    return u""
+
+
+def _draw_lines(doc, selected, made, old):
+    """Each line has the kind, the style and the settings of the curve that it is a piece of. ``old`` gets {number of a curve: its Replacement}. Returns [new elements]."""
+    edges = _edges(made)
+    for source in sorted(set(edge.source for edge in edges)):
+        old[source] = Replacement(doc, selected.elements[source], u"a selected curve")
+    return [old[edge.source].draw(curves.curve_of(edge, selected.frame)) for edge in edges]
+
+
+def _make_regions(doc, selected, made, settings):
+    """[(a new region, its curves as Revit got them)]"""
+    in_family = curves.is_model_family(doc)
+    where = DB.SketchPlane.Create(doc, DB.Plane.CreateByNormalAndOrigin(selected.frame.normal, selected.frame.origin)) if in_family else selected.view.Id
+    regions = []
+    for kind, group in made:
+        loops = List[DB.CurveLoop]([selected.whole(loop) for loop in group])
+        region, why = refused(lambda: DB.FilledRegion.Create(doc, eid(kind), where, loops) if settings["output"] == plans.FILLS else DB.FilledRegion.CreateMaskingRegion(doc, where, loops))
+        if region is None and offsets.is_pinched(group):
+            raise Refused(u"Revit can't make a region whose hole only touches its edge, or another hole, in a corner. Take an area next to that corner in or out, or make lines.")
+        if region is None:
+            raise Refused(u"Revit can't make one of the regions: {} Choose other areas, or make lines instead.".format(why or u"it gives no reason."))
+        if settings["style"] is not None:
+            region.SetLineStyleId(eid(settings["style"]))
+        regions.append((region, [curve for loop in loops for curve in loop]))
+    return regions
+
+
+def _is_as_drawn(there, drawn, normal):
+    """Whether the curves around a region are the ones that Revit got, wherever each begins and however they are cut. Revit moves those of model lines onto the plane of the view."""
+    if not there or abs(sum(curve.Length for curve in there) - sum(curve.Length for curve in drawn)) > SAME_PLACE * len(drawn):
+        return False
+    up = normal * (there[0].GetEndPoint(0) - drawn[0].GetEndPoint(0)).DotProduct(normal)
+    points = [curve.Evaluate(part, True) + up for curve in drawn for part in (0.0, 0.5)]
+    return all(any(curve.Distance(point) <= SAME_PLACE for curve in there) for point in points)
+
+
+def _check_regions(regions, made, normal):
+    """Look at the regions after Revit has committed them: updaters run then, too."""
+    for (region, drawn), (kind, _) in zip(regions, made):
+        there = [curve for loop in region.GetBoundaries() for curve in loop] if region.IsValidObject else []
+        if not _is_as_drawn(there, drawn, normal) or kind is not None and region.GetTypeId() != eid(kind):
+            raise Refused(u"One of the new regions was changed or deleted while Revit saved it.")
+
+
+def _delete(doc, elements):
+    """Delete the curves that were selected. Raises Refused when Revit takes anything else along: nobody was told."""
+    ids = set(eid_int(element.Id) for element in elements)
+    hidden = set(key for element in elements for key in attached_to(doc, element)["hidden"])
+    gone = set(eid_int(key) for key in doc.Delete(List[DB.ElementId]([element.Id for element in elements])))
+    if ids - gone:
+        raise Refused(u"Revit did not delete all of the selected curves.")
+    if gone - ids - hidden:
+        raise Refused(u"Revit would delete other elements along with the selected curves.")
+
+
+def make(doc, title, selected, made, settings):
+    """Make ``made``, as plans.shapes gives it: ([new elements], [what there is to say about it]). Raises Refused, with nothing changed."""
+    kept = why_kept(doc, selected, made, settings) if settings["delete"] else u""
+    if kept:
+        raise Refused(u"The selected curves can't be deleted. {} Uncheck that, or change it first.".format(kept))
+    is_doubled = settings["output"] == plans.LINES and _lose_settings(doc, selected, _edges(made))          # asked now: afterwards the curves can be gone
+    warnings, new, old, regions = [], [], {}, []
+
+    def expected(message):
+        """New lines lie on the old ones, and on each other where two regions meet. Everybody knows that who made them, so it is no news."""
+        if message.GetFailureDefinitionId() != DB.BuiltInFailures.OverlapFailures.CurvesOverlap:
+            return False
+        ours = set(eid_int(element.Id) for element in new + selected.elements if element.IsValidObject)
+        named = [eid_int(key) for key in list(message.GetFailingElementIds()) + list(message.GetAdditionalElementIds())]
+        return bool(named) and all(key in ours for key in named)
+
+    def work():
+        if settings["output"] == plans.LINES:
+            new.extend(_draw_lines(doc, selected, made, old))
+        else:
+            regions.extend(_make_regions(doc, selected, made, settings))
+            new.extend(region for region, _ in regions)
+        lost = [name for each in old.values() for _, name in each.unlinked]
+        if settings["delete"] and lost:
+            raise Refused(u"Revit doesn't link the new lines to the family parameter {}, so the selected curves can't be deleted. Uncheck that, and link the new lines yourself.".format(lost[0]))
+        if settings["delete"]:
+            _delete(doc, selected.elements)
+
+    def all_of_it():
+        in_transaction(doc, title, work, warnings, expected)
+        for each in old.values():
+            each.check()
+        _check_regions(regions, made, selected.frame.normal)
+    _, why = refused(lambda: in_one_step(doc, title, all_of_it))
+    if why is not None:
+        raise Refused(u"Revit didn't make it: {}".format(why))
+    log(u"Curve Boolean: made {}", plans.in_words(made, settings["output"]))
+    notes = set(note for each in old.values() for note in each.notes)
+    if is_doubled:
+        notes.add(DOUBLED)
+    return new, sorted(notes) + [u"Revit: {}".format(text) for text in sorted(set(warnings))]
