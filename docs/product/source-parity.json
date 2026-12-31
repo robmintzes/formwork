@@ -1844,6 +1844,69 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R32",
+      "title": "3D by Selection",
+      "commit": "bcaee468d7272f648b5eba4f0c9ec17fa614f541",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromSelection.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromSelection.pushbutton/Selection3DWindow.xaml",
+          "targets": [
+            "formwork_engine/templates/selection_3d/tool.html.tmpl",
+            "formwork_engine/templates/selection_3d/tool.css.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromSelection.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/selection_3d.py",
+            "formwork_engine/templates/selection_3d/spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromSelection.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/selection_3d.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromSelection.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/selection_3d.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromSelection.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/selection_3d/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromSelection.pushbutton/selection3d_core.py",
+          "targets": [
+            "formwork_engine/templates/selection_3d/rules.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromSelection.pushbutton/selection3d_dialog.py",
+          "targets": [
+            "formwork_engine/templates/selection_3d/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromSelection.pushbutton/selection3d_revit.py",
+          "targets": [
+            "formwork_engine/templates/selection_3d/reader.py.tmpl",
+            "formwork_engine/templates/selection_3d/writer.py.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }
