@@ -798,10 +798,10 @@ assert.deepEqual(chosen(), [1, 2, 3]);
         self.run_page(r'''
 await open();
 tap($("out-fills")); await serve("preview");
-const give = "Click an area to give it this type. Uncheck the box above to take areas out again.";
+const give = "Click an area to give it the other type. To take areas out again, uncheck 'Give some areas another fill type'.";
 const use = "Click an area to use it, or drag across several.";
 assert.equal($("chk-another-row").textContent.trim(), "Give some areas another fill type");
-assert.equal($("other-words").textContent, give);
+assert.equal($("other-words").textContent, "Click an area to give it this type. Uncheck the box above to take areas out again.");
 assert.equal($("click-words").textContent, use);
 tap($("chk-another"));
 assert.equal($("click-words").textContent, give);
