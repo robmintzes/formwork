@@ -1,0 +1,82 @@
+# -*- coding: utf-8 -*-
+"""Level tools: which level of a floor a name stands for, and what the levels of a floor are called, without Revit.
+
+A floor has two levels: the finish, and below it the slab. How they are called is the firm's to say, or the project's (the kit's standards.py). A name is read by those two first. What it doesn't fit is read by
+what the trade writes in general, because an architect's linked model follows its own ways.
+"""
+from __future__ import absolute_import, division, print_function
+import re
+
+__author__ = {{ author_literal }}
+
+FINISH, SLAB = "finish", "slab"
+ROLES = FINISH, SLAB
+FLOOR = u"{floor}"
+SEPARATORS = u" \t\r\n-_–—"            # between the name of a floor and what kind of level it is. The last two are dashes
+_BETWEEN = u"[\\s\\-_–—]"
+# In small letters, and looked for in ``fold``ed names. Not with re.IGNORECASE: .NET and Python don't agree on letters such as the long s, and what counts is the engine in Revit.
+_GENERAL = {SLAB: (r"t\.o\.s\.?", r"t\.o\.\s*slab", r"t\.?o\.?\s*struct(?:ure)?", r"tos", r"ssl", r"struct"), FINISH: (r"f\.f\.l\.?", r"f\.f\.?", r"ffl", r"fin\s+flr", r"fin", r"ff")}
+_GENERAL = dict((role, re.compile(u"(?:^|" + _BETWEEN + u"+)\\(?(?:" + u"|".join(words) + u")\\)?$")) for role, words in _GENERAL.items())
+
+
+def other(role):
+    return SLAB if role == FINISH else FINISH
+
+
+def fold(text):
+    """A text in small letters, one for each: some letters become two in Python and not in .NET, and places in the text have to stay the same."""
+    return u"".join(letter.lower()[:1] for letter in text)
+
+
+def _is_word(letter):
+    return letter.isalnum()
+
+
+class Names(object):
+    """``values`` are the names that count in the project, and ``firm`` the firm's: a project that changed its mind still has levels from before."""
+
+    def __init__(self, values, firm):
+        self._made = {FINISH: values["finish_name"], SLAB: values["slab_name"]}
+        found = set((role, each[role + "_name"]) for each in (values, firm) for role in ROLES)
+        # The one with the most of its own comes first: "{floor} Level" fits "2 Slab Level", too.
+        self._read = sorted([(role,) + tuple(text.split(FLOOR)) for role, text in found], key=lambda each: (-len(each[1]) - len(each[2]), each))
+
+    def name_for(self, floor, role):
+        """What a level is called."""
+        return self._made[role].replace(FLOOR, floor)
+
+    def split(self, name):
+        """(FINISH, SLAB or None when a name doesn't tell, the name of its floor, which can be "")"""
+        name = (name or u"").strip()
+        folded = fold(name)
+        for role, before, after in self._read:
+            floor = self._between(name, folded, fold(before), fold(after))
+            if floor:
+                return role, floor
+        for role in (SLAB, FINISH):
+            found = _GENERAL[role].search(folded)
+            if found:
+                return role, name[:found.start()].rstrip(SEPARATORS).strip()
+        return None, name
+
+    @staticmethod
+    def _between(name, folded, before, after):
+        """What stands where the name of the floor goes, or ""."""
+        end = len(name) - len(after)
+        if not folded.startswith(before) or not folded.endswith(after) or end <= len(before):
+            return u""
+        floor = name[len(before):end]
+        # "{floor}F" stands for the 2F, and not for a ROOF: letters that touch can belong to the floor's own name.
+        if after and _is_word(after[0]) and floor[-1].isalpha() or before and _is_word(before[-1]) and floor[0].isalpha():
+            return u""
+        return floor.strip(SEPARATORS)
+
+    def role_of(self, name):
+        return self.split(name)[0]
+
+    def floor_of(self, name):
+        return self.split(name)[1]
+
+    def floor_typed(self, text):
+        """The name of a floor that somebody typed: they may have typed the name of one of its levels."""
+        return self.floor_of((text or u"").strip().strip(SEPARATORS)).strip(SEPARATORS)
