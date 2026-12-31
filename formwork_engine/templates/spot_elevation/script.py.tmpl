@@ -29,6 +29,7 @@ TITLE = "Custom Spot Elevation"
 STORE = "custom-spot-elevation"
 HERE = os.path.dirname(os.path.abspath(__file__))
 MEASURE, LABEL = "Click a face or an edge to measure", "Click where the label goes. It stays level with the point"
+UNKNOWN = u" So nobody knows its labels."
 PICK_NOWHERE = "Nothing can be picked in this view. Open an elevation or a section."
 SOMEBODYS = u"Somebody else is editing this view, and Revit has to give it a work plane for the second click. Ask them to synchronize, or set a work plane that faces you."
 
@@ -160,11 +161,25 @@ class SpotWindow(WebToolWindow):
 
     @expose
     def labels(self, kind=None):
-        """All labels for a type of spot elevations: [{"label", "takes": whether it can have a prefix, "there": [the prefixes that its symbol has it with, "" for none]}], by name. [] for a type without a symbol."""
+        """What there is to choose for a type of spot elevations:
+        labels       [{"label", "takes": whether it can have a prefix, "there": [the prefixes that its symbol has it with, "" for none]}], by name: the firm's and the symbol's, but only the symbol's when it takes no new ones.
+                     [] for a type without a symbol
+        closed       why it takes no new ones, in a sentence, or "" """
         self._at_home()
-        family = self._family(kind)
-        there = self._symbol(family) if family is not None else None
-        return words.all_labels(self.vocabulary, [label for label, _ in there.values() if label] if isinstance(there, dict) else []) if family is not None else []
+        symbol = reader.symbol_of(self.doc, self._get(kind))
+        if symbol is None:
+            return {"labels": [], "closed": u""}
+        there = self._symbol(symbol.Family)
+        if not isinstance(there, dict):
+            return {"labels": [], "closed": there + UNKNOWN}
+        found = words.all_labels(self.vocabulary, [label for label, _ in there.values() if label])
+        if self._takes_more(symbol):
+            return {"labels": found, "closed": u""}
+        return {"labels": [each for each in found if each["there"]], "closed": u"The symbol {} takes no new labels.".format(symbol.Family.Name)}
+
+    def _takes_more(self, symbol):
+        """Whether there can be another label like the one that this type of the symbol shows. The symbol is one that Revit opens."""
+        return self._symbol(symbol.Family).get(reader.name_of(symbol), (u"", False))[1]
 
     @expose
     def preview(self, kind=None, level=None, label="", prefix=""):
@@ -176,7 +191,7 @@ class SpotWindow(WebToolWindow):
         if found["label"] and family is None:
             found["problem"] = u"This type has no symbol, so it can't have a label. Choose another type under More, or no label."
         elif family is not None and self._shows(kind, found["label"]) is None:
-            found.update(self._lacks(family, reader.name_of(reader.symbol_of(self.doc, self._get(kind))), found["label"]))
+            found.update(self._lacks(reader.symbol_of(self.doc, self._get(kind)), found["label"]))
         tried = self._try(kind, level)
         if not isinstance(tried, dict):
             return dict(found, problem=found["problem"] or tried)
@@ -186,16 +201,16 @@ class SpotWindow(WebToolWindow):
             found["note"] = u"This type measures from the project's base point or the survey point, and not from a level."
         return found
 
-    def _lacks(self, family, shown_by, label):
+    def _lacks(self, symbol, label):
         """What ``preview`` says when the symbol doesn't have a label yet, or none of its types is without one."""
         if not label:
             return {"symbol": False}
-        why, there = words.why_no_name(label), self._symbol(family)
+        why, there = words.why_no_name(label), self._symbol(symbol.Family)
         if not why and not isinstance(there, dict):
-            why = there + u" So nobody knows its labels. Choose another type under More, or no label."
-        elif not why and not there.get(shown_by, (u"", False))[1]:
-            why = u"{} isn't in the symbol {}, which takes no new labels. Choose another label, or another type under More.".format(label, family.Name)
-        return {"problem": why} if why else {"new": family.Name}
+            why = there + UNKNOWN + u" Choose another type under More, or no label."
+        elif not why and not self._takes_more(symbol):
+            why = u"{} isn't in the symbol {}, which takes no new labels. Choose another label, or another type under More.".format(label, symbol.Family.Name)
+        return {"problem": why} if why else {"new": symbol.Family.Name}
 
     @expose
     def execute(self, kind=None, level=None, label="", prefix=""):

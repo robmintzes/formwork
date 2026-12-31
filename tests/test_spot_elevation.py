@@ -104,8 +104,8 @@ class WindowTests(SpotCase):
 
     def test_a_label_for_each_type(self) -> None:
         window = self.window()
-        self.assertEqual({each["label"] for each in window.labels(self.target) if each["there"]}, {"BAR", "COUNTER", "SOFFIT"})
-        self.assertEqual(window.labels(self.bare), [])
+        self.assertEqual({each["label"] for each in window.labels(self.target)["labels"] if each["there"]}, {"BAR", "COUNTER", "SOFFIT"})
+        self.assertEqual(window.labels(self.bare)["labels"], [])
 
     def test_what_would_be_made(self) -> None:
         window = self.window()
@@ -185,6 +185,14 @@ class WindowTests(SpotCase):
             found = self.window().preview(self.target, self.level_1, word)
             self.assertEqual(found["problem"], word.upper() + " isn't in the symbol Level Target, which takes no new labels. Choose another label, or another type under More.")
 
+    def test_only_what_can_be_had_is_offered(self) -> None:
+        self.assertEqual((self.window().labels(self.target)["closed"], self.window().labels(self.bare)), ("", {"labels": [], "closed": ""}))
+        self.doc.symbol.has_switches = False
+        found = self.window().labels(self.target)
+        self.assertEqual((found["closed"], [each["label"] for each in found["labels"]]), ("The symbol Level Target takes no new labels.", ["BAR", "COUNTER", "SOFFIT"]))
+        self.doc.symbol.IsEditable = False
+        self.assertEqual(self.window().labels(self.target), {"labels": [], "closed": "Revit doesn't open the symbol Level Target: The family is not editable. So nobody knows its labels."})
+
     def switched(self, *texts):
         """More texts in the symbol that a Yes/No parameter of the type shows, in all types."""
         def change(source):
@@ -199,7 +207,7 @@ class WindowTests(SpotCase):
     def test_another_text_beside_the_label_stays(self) -> None:
         self.switched("TYP.")
         window = self.window()
-        self.assertEqual({each["label"] for each in window.labels(self.target) if each["there"]}, {"BAR", "COUNTER", "SOFFIT"})
+        self.assertEqual({each["label"] for each in window.labels(self.target)["labels"] if each["there"]}, {"BAR", "COUNTER", "SOFFIT"})
         self.assertEqual(window.execute(self.target, self.level_1, "ledge")["made"], "LEDGE")
         manager = self.doc.opened[-1].FamilyManager
         self.assertEqual({parameter.Definition.Name for parameter, value in manager.Types[-1].values.items() if value and parameter.Definition.GetDataType() == "yesno"}, {"LEDGE", "Show TYP."})
@@ -231,7 +239,7 @@ class WindowTests(SpotCase):
         self.assertEqual(self.window().preview(self.target, self.level_1, "ledge")["problem"], "", "the only text is the label, whatever its type is called")
         self.doc.symbol.changes, self.doc.symbol.IsEditable = (), False
         window = self.window()
-        self.assertEqual({each["label"] for each in window.labels(self.target) if each["there"]}, set(), "a type can be called something else than what it shows")
+        self.assertEqual({each["label"] for each in window.labels(self.target)["labels"] if each["there"]}, set(), "a type can be called something else than what it shows")
         for label in ("bar", "ledge"):
             self.assertEqual(window.preview(self.target, self.level_1, label)["problem"], "Revit doesn't open the symbol Level Target: The family is not editable. So nobody knows its labels. Choose another type under More, or no label.")
         self.assertEqual((window.execute(self.target, self.level_1)["made"], self.spots()[0].kind.get_Parameter(PARAMETERS.SPOT_ELEV_SYMBOL).value), ("3'-0\"", revit_curves.NONE))
@@ -265,7 +273,7 @@ class WindowTests(SpotCase):
     def test_a_type_that_isnt_called_what_it_shows(self) -> None:
         self.doc.symbol.texts["Bar"] = "B.O. SHELF"
         window = self.window()
-        self.assertEqual([(each["label"], each["there"]) for each in window.labels(self.target) if each["there"]], [("COUNTER", ["T.O."]), ("SHELF", ["B.O."]), ("SOFFIT", [""])])
+        self.assertEqual([(each["label"], each["there"]) for each in window.labels(self.target)["labels"] if each["there"]], [("COUNTER", ["T.O."]), ("SHELF", ["B.O."]), ("SOFFIT", [""])])
         self.assertEqual(window.preview(self.target, self.level_1, "shelf", "B.O.")["new"], "")
         window.execute(self.target, self.level_1, "shelf", "B.O.")
         self.assertEqual(self.doc.GetElement(self.spots()[0].kind.get_Parameter(PARAMETERS.SPOT_ELEV_SYMBOL).value)._name, "Bar")
@@ -341,7 +349,7 @@ class WindowTests(SpotCase):
         for arrow, name in ((True, "Round"), (False, "Round Plain")):
             kind = SpotDimensionType(self.doc, name, symbol, arrow=arrow, color=9)
             window = self.window()
-            self.assertEqual((window.preview(kind.Id.Value, self.level_1)["symbol"], [each for each in window.labels(kind.Id.Value) if each["there"]]), (True, []))
+            self.assertEqual((window.preview(kind.Id.Value, self.level_1)["symbol"], [each for each in window.labels(kind.Id.Value)["labels"] if each["there"]]), (True, []))
             window.execute(kind.Id.Value, self.level_1)
             self.assertEqual(self.spots()[-1].kind.get_Parameter(PARAMETERS.SPOT_ELEV_SYMBOL).value, symbol.Id)
             self.assertEqual(self.spots()[-1].kind._name, name + (" - No Arrowhead" if arrow else ""))
