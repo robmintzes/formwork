@@ -20,6 +20,7 @@ const STEPS = [
   { id: 'logos', title: 'Logos' },
   { id: 'color', title: 'Color and type' },
   { id: 'components', title: 'Components' },
+  { id: 'standards', title: 'Revit standards' },
   { id: 'preview', title: 'Preview' },
   { id: 'generate', title: 'Generate' },
 ];
@@ -1086,7 +1087,60 @@ function renderComponents(root) {
   refreshInlineDiagnostics();
 }
 
-/* ---- step 7: preview ------------------------------------------------------- */
+/* ---- step 7: revit standards ------------------------------------------------ */
+
+/* What Formwork takes for each when the firm doesn't answer: LEVEL_STANDARDS in config.py. */
+const LEVEL_FIELDS = [
+  ['finish_name', 'Name of a finish level', '{floor} FFL', '{floor} is where the name of the floor goes, such as Level 2. It has to be in here once.'],
+  ['slab_name', 'Name of a slab level', '{floor} TOS', 'The structural level below the finish. {floor} again, and other words than above.'],
+  ['finish_head', 'Head of a finish level', 'AFF', 'A word in the name of the level type (the head) that finish levels get.'],
+  ['slab_head', 'Head of a slab level', 'TOS', 'The same for slab levels.'],
+  ['distance_parameter', 'Global parameter for the distance', 'Finish Floor Offset', 'How far a slab is below its finish, in the project or its template. A project without one can choose another, make one, or do without.'],
+  ['workset', 'Workset for levels and grids', 'Shared Levels and Grids', 'Where new levels go in a workshared project.'],
+];
+const LEVEL_EXAMPLE = 'Level 2';
+
+function renderStandards(root) {
+  append(root, pageHead('Revit standards', 'How your firm names its levels, and where it keeps levels and grids. The tools for levels and grids follow this. Leave a field blank to take what is shown in gray. A project that does it differently can change it in Revit, for everybody who works in it.'));
+  const example = h('p', { class: 'help', role: 'status' });
+  const answer = (key, standard) => {
+    const value = getIn(app.firm, ['revit_standards', 'levels', key]);
+    return typeof value === 'string' && value.trim() ? value.trim() : standard;
+  };
+  const showExample = () => {
+    const names = LEVEL_FIELDS.slice(0, 2).map(([key, , standard]) => answer(key, standard).replace('{floor}', LEVEL_EXAMPLE));
+    example.textContent = 'A floor in Revit: ' + names[0] + ', and below it ' + names[1] + '.';
+  };
+  root.append(h('h3', { text: 'Levels and grids' }));
+  for (const [key, label, standard, help] of LEVEL_FIELDS) {
+    const path = ['revit_standards', 'levels', key];
+    root.append(textField({
+      label: label + ' (optional)',
+      help,
+      value: getIn(app.firm, path),
+      pointer: '/' + path.join('/'),
+      maxlength: 80,
+      placeholder: standard,
+      onInput: (value) => {
+        if (value.trim() === '') {
+          deleteIn(app.firm, path);
+          for (const parent of [['revit_standards', 'levels'], ['revit_standards']]) {
+            const left = getIn(app.firm, parent);
+            if (isObj(left) && Object.keys(left).length === 0) deleteIn(app.firm, parent);
+          }
+        } else setIn(app.firm, path, value);
+        touch('firm');
+        showExample();
+      },
+    }).root);
+    if (key === 'slab_name') root.append(example);
+  }
+  showExample();
+  navRow(root);
+  refreshInlineDiagnostics();
+}
+
+/* ---- step 8: preview ------------------------------------------------------- */
 
 function renderPreview(root) {
   append(root, pageHead('Preview', 'Validate the draft and look at the generated HTML guide.'));
@@ -1134,7 +1188,7 @@ function renderPreview(root) {
   navRow(root);
 }
 
-/* ---- step 8: generate ------------------------------------------------------ */
+/* ---- step 9: generate ------------------------------------------------------ */
 
 const ACTION_ORDER = ['conflict', 'create', 'update', 'adopt', 'delete', 'forget', 'skip', 'unchanged'];
 
@@ -1328,6 +1382,7 @@ const RENDERERS = {
   logos: renderLogos,
   color: renderColour,
   components: renderComponents,
+  standards: renderStandards,
   preview: renderPreview,
   generate: renderGenerate,
 };

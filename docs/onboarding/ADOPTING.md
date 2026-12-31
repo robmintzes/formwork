@@ -110,9 +110,12 @@ Steps, in order:
 4. **Logos**: wordmark and symbol, light and inverse, each as SVG and PNG.
 5. **Color and type**: design tokens, with live contrast ratios.
 6. **Components**: button and badge treatments, and which surfaces to generate.
-7. **Preview**: the HTML guide with your draft applied. The WPF preview is a
+7. **Revit standards**: how your firm names finish and slab levels, which level
+   heads, global parameter and workset it uses. Optional: the gray examples are
+   what you get. A project can differ, in Revit.
+8. **Preview**: the HTML guide with your draft applied. The WPF preview is a
    browser approximation; the native render only happens on Windows.
-8. **Generate**: enter an absolute folder, **Plan** (read-only), review, then
+9. **Generate**: enter an absolute folder, **Plan** (read-only), review, then
    **Generate**. It refuses to apply a plan that has errors or conflicts.
 
 The final screen lists the next commands: validate, register with pyRevit, run

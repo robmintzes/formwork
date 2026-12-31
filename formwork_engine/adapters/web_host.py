@@ -18,10 +18,12 @@ in Revit.
 
 from __future__ import annotations
 
+import json
+
 from formwork_engine import __version__
 from formwork_engine.adapters import RenderResult, layout, web_theme
 from formwork_engine.adapters.pyrevit_sample import ICON_SIZE
-from formwork_engine.config import FontFile, FontSpec
+from formwork_engine.config import LEVEL_STANDARDS, FontFile, FontSpec
 from formwork_engine.diagnostics import Diagnostic
 from formwork_engine.outputs import OutputFile, binary_file, text_file
 from formwork_engine.png import Canvas, ring, rounded_rect
@@ -142,6 +144,11 @@ def _package_module(profile: Profile, name: str) -> str:
         return render_file("web_host/bridge.py.tmpl", {"ns": values["ns"]})
     if name in ("session.py", "compat.py", "preview_frame.py", "changes.py", "line_elements.py", "words.py", "projects.py"):
         return render_file("web_host/" + name + ".tmpl", {})
+    if name == "standards.py":
+        levels = profile.config.revit_standards.levels
+        # JSON writes every letter that isn't ASCII as an escape, and Python reads the same ones.
+        return render_file("web_host/standards.py.tmpl", {"firm": "\n".join("    {}: u{},".format(json.dumps(key), json.dumps(levels[key])) for key in LEVEL_STANDARDS),
+                                                          "whose": "u" + json.dumps(profile.config.identity.short_name)})
     if name == "remembered.py":
         return render_file("web_host/remembered.py.tmpl", {"ns": values["ns"]})
     if name == "log.py":
@@ -160,7 +167,7 @@ def _package_module(profile: Profile, name: str) -> str:
 
 
 PACKAGE_PYTHON = ("__init__.py", "bridge.py", "session.py", "log.py", "compat.py", "preview_frame.py", "changes.py", "line_elements.py",
-                  "words.py", "projects.py", "remembered.py", "webview2_support.py", "host.py")
+                  "words.py", "projects.py", "standards.py", "remembered.py", "webview2_support.py", "host.py")
 
 
 def _shell_xaml(profile: Profile) -> str:

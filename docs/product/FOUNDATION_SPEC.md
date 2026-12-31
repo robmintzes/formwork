@@ -130,6 +130,7 @@ The engine is the authority; a test keeps the JSON Schema in step with it.
 | `appearance` | object | component treatments (2.5). |
 | `surfaces` | array of surface ids | non-empty, unique, known ids (1.2, section 8); `mcp-bridge` requires `pyrevit-sample`. |
 | `governance` | object, optional | `required_approvals` 0-6 (section 8). |
+| `revit_standards` | object, optional | what levels are called in Revit (2.6). |
 | `maintainers` | array | each `{name, branch_prefix}`; prefix matches the branch-policy component rule. At least one. |
 | keys starting `x-` | any | firm extension data; preserved, ignored by the engine. |
 
@@ -223,6 +224,21 @@ together with tokens.
 element height. An adapter that cannot express a choice reports
 `adapter.unsupported-choice` (warning) and renders its documented fallback; for
 example the WPF adapter renders no registration marks in v1.
+
+### 2.6 Revit standards (`revit_standards`), optional
+
+What the firm's levels are called, and where levels and grids belong, for the tools that make or show them
+([design](specs/revit-standards.md)). Whatever isn't there is Formwork's own answer. All in `revit_standards.levels`:
+
+| Field | Formwork's own | Rules |
+| --- | --- | --- |
+| `finish_name` | `{floor} FFL` | 1-80 chars, `{floor}` once and a word beside it, and none of the characters that Revit forbids in names |
+| `slab_name` | `{floor} TOS` | the same, and not the same name as `finish_name` (`config.level-names-alike`) |
+| `finish_head`, `slab_head` | `AFF`, `TOS` | a word in the name of the level type; 1-80 chars that Revit allows |
+| `distance_parameter` | `Finish Floor Offset` | the same |
+| `workset` | `Shared Levels and Grids` | the same |
+
+A project can have answers of its own. They are in the Revit project and not in this file.
 
 ---
 
@@ -913,6 +929,7 @@ fragment, a guide and light and dark icons, and nothing it shares with another t
 | `line_elements.py` | Draws lines in the place of a model, detail or symbolic line, with its settings |
 | `words.py` | Names in the order people count in, and counted nouns |
 | `projects.py` | What a project is known by: its central model, or its file |
+| `standards.py` | What levels are called, and where levels and grids belong: the firm's answer from `firm.json`, or the project's own, which it keeps in a hidden record ([design](specs/revit-standards.md)) |
 | `remembered.py` | Keeps a tool's settings for the next time, for one user on one computer |
 
 A window opens no larger than the primary screen's work area, whatever size the tool asks for.
