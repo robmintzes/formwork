@@ -7,8 +7,11 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 import zipfile
 
@@ -1446,6 +1449,36 @@ except Exception as error:
 result = {"same": made["finish_name"] == name and again["finish_name"] == name, "own": sorted(again.own), "slab": again["slab_name"], "why": why.encode("unicode_escape"), "text": doc.stored[0].entity.text.encode("unicode_escape")}
 """
 
+# What level names are read as, and what becomes of the floors. It runs here and in CPython, and has to say the same.
+LEVELS_WORK = r"""
+def level_work(names, plan):
+    firm = {"finish_name": u"{floor} FFL", "slab_name": u"{floor} TOS"}
+    said = []
+    floors = [u"Level 2", u"02", u"ROOF", u"\u00c9tage 3", u"B1 (Mezz)", u"\u5730\u4e0b1\u5c42", u"\u0130stanbul", u"Stra\u00dfe", u"L2 F", u"e\u0301", u"", u"Muffin", u"2nd - Floor"]
+    ends = [u"", u" FFL", u"_ffl", u" F.F.L.", u" (FF)", u" fin  flr", u" TOS", u"\u2013TOS", u" T.O.S.", u" t.o. slab", u" TO Structure", u" SSL", u"FFL", u" \u017f\u017fl", u" Fertigfu\u00dfboden", u" \u5b8c"]
+    for finish, slab in ((u"{floor} FFL", u"{floor} TOS"), (u"{floor} TOS", u"{floor} FFL"), (u"FFL-{floor}", u"TOS-{floor}"), (u"{floor}F", u"{floor}S"), (u"{floor} Fertigfu\u00dfboden", u"{floor} Rohbau"), (u"{floor} \u5b8c", u"{floor} (HOST WALLS & DOORS)")):
+        both = names.Names({"finish_name": finish, "slab_name": slab}, firm)
+        for floor in floors:
+            for end in ends + [finish.split(u"{floor}")[1], slab.split(u"{floor}")[1]]:
+                role, found = both.split(floor + end)
+                said.append(u"{}|{}|{}".format(role, found, both.floor_typed(floor + end)))
+        levels = [plan.Level(number, floor + end, number * 0.25, [7] if number % 3 else [], 1) for number, (floor, end) in enumerate([(floor, end) for floor in floors for end in ends[:9]])]
+        linked = [plan.Linked(7, number, floor, number * 1.5) for number, floor in enumerate(floors)]
+        for role in names.ROLES:
+            for floor in plan.floors(levels[::7] + linked, role, 0.25, levels, both, lambda feet: u"{:.2f}".format(feet)):
+                said.append(u"|".join([floor.name, floor.partner_name, u"{}".format(floor.makes_partner), floor.why] + floor.notes))
+        for each in linked:
+            said.append(u"{}".format([level.id for level in plan.here_for(each, levels, linked, both)]))
+        said.append(u"{}".format([getattr(plan.linked_for(level, linked, both), "id", None) for level in levels]))
+    return said
+"""
+LEVELS_SCRIPT = r"""import sys
+sys.path[:0] = [case["lib"], case["tool"]]
+import bimxbert_levels_names as names, bimxbert_levels_plan as plan
+""" + LEVELS_WORK + r"""
+result = {"said": u"\n".join(level_work(names, plan)).encode("unicode_escape")}
+"""
+
 CHANGES_SCRIPT = r"""import sys, types, System
 
 sys.path[:0] = [case["lib"], case["support"]]
@@ -1688,6 +1721,17 @@ def _excel_processes() -> set[int]:
     listed = subprocess.run(["tasklist", "/FI", "IMAGENAME eq EXCEL.EXE", "/FO", "CSV", "/NH"], capture_output=True, text=True,
                             check=True, timeout=30, creationflags=ironpython.NO_WINDOW)
     return {int(row[1]) for row in csv.reader(listed.stdout.splitlines()) if len(row) > 1}
+
+
+def _level_modules(tool: Path) -> list:
+    """The generated modules of the level tools that need no Revit, in this Python."""
+    made = []
+    for name in ("bimxbert_levels_names", "bimxbert_levels_plan"):
+        module = types.ModuleType(name)
+        with mock.patch.dict(sys.modules, {each.__name__: each for each in made}):
+            exec(compile((tool / (name + ".py")).read_text(encoding="utf-8"), name, "exec"), module.__dict__)
+        made.append(module)
+    return made
 
 
 class IronPythonWebHostTests(unittest.TestCase):
@@ -2141,6 +2185,25 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_names_for_levels_on_netcore(self) -> None:
         self._standards_run(ironpython.NETCORE)
+
+    def _levels_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Levels.panel/LevelPair.pushbutton"))
+        result, details = self._run(runtime, LEVELS_SCRIPT, {"lib": str(self.lib), "tool": str(tool)})
+        here: dict = {}
+        exec(LEVELS_WORK, here)
+        said = here["level_work"](*_level_modules(tool))
+        found = result["said"].encode("ascii").decode("unicode_escape").split("\n")
+        self.assertEqual(len(found), len(said))
+        self.assertEqual([pair for pair in zip(found, said) if pair[0] != pair[1]][:5], [])
+        self.assertGreater(len(said), 1500)
+
+    def test_levels_on_netfx(self) -> None:
+        self._levels_run(ironpython.NETFX)
+
+    def test_levels_on_netcore(self) -> None:
+        self._levels_run(ironpython.NETCORE)
 
     def _legend_run(self, runtime: str) -> None:
         self._engine(runtime)
