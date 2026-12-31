@@ -90,6 +90,7 @@ Rob, 2026-12-30, on the 15 buttons that were left:
    test for each. No other model has seen the fixes of the second round (`5aa865d` and after). In Revit, begin with an empty folder. The original has the same bugs: design-technology #894.
 8. **Align Scope Box and Align Section Box:** no other model has seen the fixes of the second round. In Revit, look first at a wall in a family that is mirrored, at a line in a linked drawing, and at
    what the grids and crops of a scope box do when it turns. The original chooses the wrong direction in the same cases: design-technology #895.
+9. **3D by Selection:** in Revit, look first at whether the new view lands beside the others in the Project Browser, at a browser with a filter, and at a room under a slanted wall.
 
 ## Incremental Edit Log
 
@@ -164,3 +165,4 @@ Rob, 2026-12-30, on the 15 buttons that were left:
 - 2026-12-30: Sheet Export. The Python side, with its own PDF combiner, the stand-in Revit and the fixes by Opus; the page by Claude Sonnet 5.6, and its changes after the first
   interface review by a second Sonnet. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by Claude Fable 5.2 (both rounds).
 - 2026-12-30: Align Scope Box and Align Section Box, which are one tool with two buttons and have no window. All of it by Opus. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon.
+- 2026-12-30: 3D by Selection. The Python side, the stand-in Revit and the fixes by Opus; the page by Claude Sonnet 5.6. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by Claude Fable 5.2.
