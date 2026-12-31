@@ -115,7 +115,7 @@ class PreviewHost:
         if "own" in asked:
             module.standards.write(doc, dict(module.standards.FIRM, finish_name="{floor} FIN", slab_name="{floor} SSL"), [])
         if "trouble" in asked:
-            doc.refuse_name = "Level 2 FFL"
+            doc.refuses_name = "Level 2 FFL"
         mode = module.PAIR if "pair" in asked else module.SLAB if "slab" in asked else module.FINISH
         if mode == module.SLAB:
             names = ["Level 3 FFL", "Penthouse"]

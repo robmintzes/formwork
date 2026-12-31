@@ -91,6 +91,8 @@ class Element:
     @Name.setter
     def Name(self, value):
         self.Document.must_change(self)
+        if value == self.Document.refuses_name:
+            raise Refusal("This name is reserved.")
         if re.search(r"[\\:{}\[\]|;<>?`~]", value) or not value.strip():
             raise Refusal("The name cannot contain prohibited characters.")
         if any(other is not self and type(other) is type(self) and other.Name.lower() == value.lower() and getattr(other, "ViewType", None) == getattr(self, "ViewType", None) for other in self.Document.elements.values()):
@@ -493,7 +495,7 @@ def modules(doc, alerts):
     return found
 
 
-Document.can_post = True
+Document.can_post, Document.refuses_name = True, None
 
 
 def tower(workshared=False):

@@ -236,7 +236,7 @@ def write(doc, name, floors, setup, twins, warnings, more=()):
             in_transaction(doc, name, lambda: _make_parameter(doc, setup), warnings)
         for floor, twin in zip(floors, twins):
             try:
-                found.append((in_transaction(doc, name, lambda: _floor(doc, floor, setup, twin), warnings), None))
+                found.append(refused(lambda: in_transaction(doc, name, lambda: _floor(doc, floor, setup, twin), warnings)))
             except Unsure:
                 raise
             except Refused as reason:
@@ -291,7 +291,9 @@ def write_pair(doc, name, reference, both, heights, setup, warnings, more=()):
         if setup.makes:
             in_transaction(doc, name, lambda: _make_parameter(doc, setup), warnings)
         in_transaction(doc, name, make, warnings)
-    in_one_step(doc, name, all_of_it)
+    _, why = refused(lambda: in_one_step(doc, name, all_of_it))
+    if why:
+        raise Refused(u"Revit refused it: {}".format(why))
     return done
 
 
