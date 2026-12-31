@@ -761,6 +761,46 @@ result = {"text": dumps({"lines": lines, "filled": filled, "round": round_ones, 
                          "tiles": len(groups), "seconds": seconds, "size": round(sum(curve.Length for curve in region.loops[0]), 6), "events": doc.events[-1]}).encode("unicode_escape")}
 """
 
+# Custom Spot Elevation's whole Python but the window, on the stand-in Revit: the firm's labels from their file, what Revit can measure, a label that is added to a family and isn't ASCII, and one that is there.
+SPOT_SCRIPT = r"""import io, os, sys
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+import revit_spots
+doc = revit_spots.project()
+found = revit_spots.modules(doc)
+sys.modules.update(dict((name, module) for name, module in found.items() if not name.startswith("System")))
+import bimxbert_spot_reader as reader
+import bimxbert_spot_symbols as symbols
+import bimxbert_spot_words as words
+import bimxbert_spot_writer as writer
+from bimxbert_web.bridge import dumps
+
+reader.Enum = found["System"].Enum
+with io.open(os.path.join(case["tool"], "labels.json"), "r", encoding="utf-8-sig") as stream:
+    vocabulary = words.vocabulary_in(stream.read())
+doc.ceiling.kind.FamilyName, doc.ceiling.kind._name = u"Decke \u6771", u"T\u00fcr"
+what = reader.clicked(doc, doc.ceiling)
+suggested = words.suggested(vocabulary, what["family"], what["type"], what["category"])
+clicked, head = revit_spots.click(doc.counter, "counter:SURFACE", 5, 3), revit_spots.XYZ(9, 0, 6)
+kind, level = doc.usual, doc.levels[1]
+places = reader.places(doc, doc.view, clicked)
+tried = writer.try_out(doc, doc.view, places, head, kind, level)
+label = words.label_in(u"m\u00f6bel \u6771", "T.O.", vocabulary)
+symbol = reader.symbol_of(doc, kind)
+new = symbols.add(doc, symbol.Family, label, reader.name_of(symbol))
+spot, notes = writer.place(doc, "Custom Spot Elevation", doc.view, tried, head, kind, level, label, new)
+family = reader.symbol_of(doc, kind).Family
+there = [shown for shown, _ in symbols.read(doc, family).values()]
+second, others = writer.place(doc, "Custom Spot Elevation", doc.view, tried, head, kind, level, label, reader.kinds_of(doc, family)[label])
+wrong = ""
+try:
+    words.vocabulary_in(u'{"prefixes": 5}')
+except ValueError as reason:
+    wrong = u"{}".format(reason)
+result = {"text": dumps({"what": what, "suggested": suggested, "label": label, "notes": notes, "others": others, "type": spot.kind._name, "again": second.GetTypeId() == spot.GetTypeId(), "height": tried["at"].Z, "wrong": wrong,
+                         "labels": [each["label"] for each in words.all_labels(vocabulary, there) if each["there"]], "events": doc.events[-1]}).encode("unicode_escape")}
+"""
+
 # Material Legend's whole Python but the window, on the stand-in Revit: a real Guid and String, .NET lists, a record that is kept as
 # text, and names that aren't ASCII. The second run reads what the first one marked.
 LEGEND_SCRIPT = r"""import sys
@@ -1989,6 +2029,24 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_curve_boolean_on_netcore(self) -> None:
         self._boolean_run(ironpython.NETCORE)
+
+    def _spot_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Annotation.panel/CustomSpotElevation.pushbutton"))
+        result, details = self._run(runtime, SPOT_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)})
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertEqual((found["what"], found["suggested"]), ({"family": "Decke 東", "type": "Tür", "category": "OST_Ceilings", "words": "Ceilings: Tür"}, ["FINISH CEILING", "SOFFIT"]), details)
+        self.assertEqual((found["label"], found["type"], found["again"], found["height"]), ("T.O. MÖBEL 東", "T.O. MÖBEL 東", True, 3.0), details)
+        self.assertEqual((found["notes"], found["others"], found["events"]), (["The type T.O. MÖBEL 東 is new. It is used again the next time."], [], "commit Custom Spot Elevation"), details)
+        self.assertEqual(found["labels"], ["BAR", "COUNTER", "MÖBEL 東", "SOFFIT"], details)
+        self.assertRegex(found["wrong"], '"prefixes", a list', details)
+
+    def test_custom_spot_elevation_on_netfx(self) -> None:
+        self._spot_run(ironpython.NETFX)
+
+    def test_custom_spot_elevation_on_netcore(self) -> None:
+        self._spot_run(ironpython.NETCORE)
 
     def _compat_run(self, runtime: str) -> None:
         self._engine(runtime)

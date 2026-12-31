@@ -1,0 +1,26 @@
+{
+  "prefixes": ["T.O.", "B.O."],
+  "labels": {
+    "ARM": true, "BACK": true, "BACKSPLASH": true, "BANQUETTE": true, "BAR": true, "BED": true, "BENCH": true, "CABINET": true, "COUNTER": true, "FINISH CEILING": false, "MIRROR": true, "PARTITION": true,
+    "SEAT": true, "SINK": true, "SOFFIT": true, "STOOL": true, "T.O. FIN FLOOR": false, "TABLE": true, "WAINSCOT": true
+  },
+  "rules": [
+    {"words": ["stool", "stools"], "categories": ["OST_Furniture", "OST_FurnitureSystems", "OST_Casework", "OST_GenericModel"], "suggest": ["STOOL", "SEAT"]},
+    {"words": ["banquette", "banquettes"], "categories": ["OST_Casework", "OST_Furniture", "OST_FurnitureSystems", "OST_GenericModel"], "suggest": ["BANQUETTE", "SEAT", "BACK"]},
+    {"words": ["bench", "benches"], "categories": ["OST_Furniture", "OST_FurnitureSystems", "OST_Casework", "OST_GenericModel"], "suggest": ["BENCH", "SEAT"]},
+    {"words": ["chair", "chairs", "sofa", "sofas", "seat", "seats", "seating", "ottoman", "sectional", "settee", "loveseat"], "categories": ["OST_Furniture", "OST_FurnitureSystems", "OST_Casework", "OST_GenericModel"],
+     "suggest": ["SEAT", "BACK", "ARM"]},
+    {"words": ["table", "tables", "desk", "desks", "console", "credenza", "nightstand", "nightstands"], "exclude": ["lamp"], "categories": ["OST_Furniture", "OST_FurnitureSystems", "OST_Casework", "OST_GenericModel"], "suggest": ["TABLE"]},
+    {"words": ["bar", "bars"], "exclude": ["stool", "stools", "grab", "towel"], "categories": ["OST_Casework", "OST_GenericModel", "OST_Furniture"], "suggest": ["BAR", "COUNTER"]},
+    {"words": ["sink", "sinks", "basin", "lavatory"], "categories": ["OST_PlumbingFixtures", "OST_Casework", "OST_GenericModel"], "suggest": ["SINK", "COUNTER"]},
+    {"words": ["counter", "counters", "countertop", "countertops", "vanity", "vanities"], "categories": ["OST_Casework", "OST_PlumbingFixtures", "OST_GenericModel", "OST_Furniture"], "suggest": ["COUNTER", "BACKSPLASH"]},
+    {"words": ["cabinet", "cabinets", "millwork", "pantry"], "categories": ["OST_Casework", "OST_GenericModel", "OST_Furniture"], "suggest": ["CABINET", "COUNTER"]},
+    {"words": ["mirror", "mirrors"], "categories": ["OST_GenericModel", "OST_Casework", "OST_PlumbingFixtures", "OST_Furniture"], "suggest": ["MIRROR"]},
+    {"words": ["bed", "beds", "headboard"], "categories": ["OST_Furniture"], "suggest": ["BED"]},
+    {"words": ["wainscot", "paneling"], "categories": ["OST_Walls", "OST_GenericModel", "OST_Casework"], "suggest": ["WAINSCOT"]},
+    {"words": ["partition", "partitions"], "categories": ["OST_Walls", "OST_GenericModel"], "suggest": ["PARTITION"]},
+    {"words": ["soffit", "soffits"], "suggest": ["SOFFIT"]},
+    {"categories": ["OST_Ceilings"], "suggest": ["FINISH CEILING", "SOFFIT"]},
+    {"categories": ["OST_Floors"], "suggest": ["T.O. FIN FLOOR"]}
+  ]
+}
