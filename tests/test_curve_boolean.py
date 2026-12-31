@@ -249,6 +249,14 @@ class RegionTests(unittest.TestCase):
         for off in (1e-12, 0.0, -1e-12):
             self.assertEqual(len(regions.intersections(Segment((-5, 10 + off), (5, 10 + off)), ring(0, 0, 10), 1e-7)), 1)
 
+    def test_a_line_that_touches_a_circle_where_it_begins(self) -> None:
+        """The line cuts off less than the tolerance, once before and once after the point where the circle begins."""
+        for line in (Segment((10 - 0.5e-7, -5), (10 - 0.5e-7, 5)), Segment((10 - 0.5e-7, 5), (10 - 0.5e-7, -5))):
+            for curves in ((ring(0, 0, 10), line), (line, ring(0, 0, 10))):
+                there = regions.intersections(*(curves + (1e-7,)))
+                self.assertEqual([(round(x, 6), round(y, 6)) for x, y in there], [(10, 0)])
+                self.assertEqual(len(Arrangement(list(curves)).regions), 1)
+
     def test_a_flat_ellipse(self) -> None:
         flat = Segment((100, 0), (0, 1), 0, (0, 0), math.pi / 2, ((100, 0), (0, 1)))
         point, along = flat._at_angle(0.4), flat.tangent(0.4 / (math.pi / 2))
@@ -391,7 +399,7 @@ class BooleanCase(unittest.TestCase):
 
     def setUp(self) -> None:
         self.doc, self.alerts, self.does = revit_regions.project(**self.made), [], lambda window: None
-        revit_curves.Message.ids = ()
+        revit_regions.Message.ids = ()
         context = curve_boolean.loaded(profile("bimxbert"), self.doc, self.alerts, lambda window: self.does(window))
         self.script = context.__enter__()
         self.addCleanup(context.__exit__, None, None, None)
@@ -675,11 +683,11 @@ class WindowTests(BooleanCase):
 
     def test_warnings_that_are_no_news(self) -> None:
         self.doc.failures = [("Curve Boolean", ("Warning", "Highlighted lines overlap.")), ("Curve Boolean", ("Warning", "Line is slightly off axis."))]
-        revit_curves.Message.ids = (self.doc.square[0].Id.Value,)
+        revit_regions.Message.ids = (self.doc.square[0].Id.Value,)
         window = self.window()
         self.make(window, [0])
         self.assertEqual(window.notes, ["Revit: Line is slightly off axis."])
-        revit_curves.Message.ids = (self.doc.square[0].Id.Value, self.doc.view.Id.Value)
+        revit_regions.Message.ids = (self.doc.square[0].Id.Value, self.doc.view.Id.Value)
         window = self.window()
         self.make(window, [0])
         self.assertEqual(len(window.notes), 2, "one on somebody else's line is")
