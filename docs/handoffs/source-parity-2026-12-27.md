@@ -30,7 +30,7 @@ Rob, 2026-12-30, on the 15 buttons that were left:
 - **With a condition:** for the level tools and the grids one, Rockwell's names, level heads, offset parameter and workset have to become settings that any firm can adapt. Rob wants to work out how together: show the
   design before building.
 - **Not ready, wait for Rob:** Template Modifier, Move View, Align Viewport, Model Exporter, Wall Studio.
-- One pull request for each tool or pair. Order: Sheet Export (`robmintzes/sheet-export`, R30), the Align pair, 3D by Selection, Curve Boolean, Custom Spot Elevation, then the ones with settings.
+- One pull request for each tool or pair. Order: the Align pair, 3D by Selection, Curve Boolean, Custom Spot Elevation, then Sheet Export (`robmintzes/sheet-export`, R30) and the ones with settings.
 
 ## State
 
@@ -86,8 +86,10 @@ Rob, 2026-12-30, on the 15 buttons that were left:
    view-template tools, which is when the question starts to matter. Rob asked for the pros and cons of moving all of
    Formwork to GPL-3.0; the advice given was to keep the split (it would reach the tools firms build on the kit, and
    is hard to undo).
-7. **Sheet Export** writes and replaces files that go to clients, so its code had two rounds of review, and both found ways to lose or mix up an issued file. All of them are fixed, with a
-   test for each. No other model has seen the fixes of the second round (`5aa865d` and after). In Revit, begin with an empty folder. The original has the same bugs: design-technology #894.
+7. **Sheet Export** (R30, PR #37) writes and replaces files that go to clients. Three reviews of its code each found new ways to lose a file from before, all of them because the tool hid it, put the new one in its place and then
+   deleted it. On Rob's word of 2026-12-31 it works in another way: files only ever move, never over another one, and one from before stays in `_Export Reports/Replaced <when>`. A fourth review tried that with 300 sheets: all 901 files
+   from before were there afterwards, byte for byte. It still found nine holes for the case that a connection breaks, or somebody else writes, at just the wrong moment. All are fixed, with a test for each. **No other model has seen
+   those last fixes.** In Revit, begin with an empty folder, then a copy of an issued set. The original has the bugs of the first reviews: design-technology #894.
 
 ## Incremental Edit Log
 
@@ -161,3 +163,5 @@ Rob, 2026-12-30, on the 15 buttons that were left:
   words around it, fixed with tests. No other model has seen those last fixes.
 - 2026-12-30: Sheet Export. The Python side, with its own PDF combiner, the stand-in Revit and the fixes by Opus; the page by Claude Sonnet 5.6, and its changes after the first
   interface review by a second Sonnet. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by Claude Fable 5.2 (both rounds).
+- 2026-12-31: Sheet Export, once more. Third review of the code by GPT-6.3 Astra (11 findings), the new way of replacing files by Opus on Rob's word, a fourth review by Astra (9 findings, all fixed); the page's part of it by Claude
+  Sonnet 5.6.

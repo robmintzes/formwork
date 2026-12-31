@@ -82,7 +82,8 @@
               <label for="combined-name">Name of the combined PDF</label>
               <input class="se-input" id="combined-name" type="text" autocomplete="off" spellcheck="false">
             </div>
-            <label class="ws-check"><input type="checkbox" id="only-combined"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Only the combined PDF, no single ones</span></label>
+            <label class="ws-check"><input type="checkbox" id="only-combined" aria-describedby="only-combined-words"><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>Only the combined PDF, no single ones</span></label>
+            <p class="se-quiet" id="only-combined-words" hidden>If a sheet is missing in it, the single ones go into a folder of their own.</p>
           </div>
         </div>
         <label class="ws-check" id="by-format-row" hidden><input type="checkbox" id="by-format" checked><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20"><polyline points="4,10 8,14 16,5"></polyline></svg></span><span>A folder for each format</span></label>

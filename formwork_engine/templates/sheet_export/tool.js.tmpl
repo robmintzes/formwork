@@ -26,7 +26,6 @@
   var BROKEN = "The page stopped working, so nothing can be done from here. Close this window and run the tool again.";
   var BROKEN_RUNNING = "The page stopped working. The export goes on. Close stops it after the file that Revit has now.";
   var NO_SHEET = "No sheet is open in Revit. Open one there, then choose this again.";
-  var NO_SINGLES = "There will be no single PDFs. If the combined one lacks a sheet, they go into a folder of their own.";
 
   var S = {
     data: null, which: "own", whichWhy: "", chosen: {}, anchor: null, query: "",
@@ -411,12 +410,10 @@
     if (plan.may_replace) said.push("Revit may also replace " + count(plan.may_replace, "file") + " that " + (plan.may_replace === 1 ? "belongs" : "belong") + " to the DWGs.");
     return said;
   }
-  // Before a run: what is replaced, that there will be no single PDFs, and to save first. A low window's foot has room for
-  // what happens only, and then the advice to save stands over the list (see paintFoot).
+  // Before a run: what is replaced, and to save first. A low window's foot has room for what happens only, and then the
+  // advice to save stands over the list (see paintFoot).
   function readyNote(plan) {
-    var said = replaceWords(plan);
-    if (plan.combined && JSON.parse(S.planKey).only_combined) said.push(NO_SINGLES);
-    var words = said.join(" ");
+    var words = replaceWords(plan).join(" ");
     return { words: words ? words + " " + SAVE : SAVE, short: words || SAVE, gaveWay: !!words };
   }
   function footNote() {
@@ -620,6 +617,7 @@
     $("combine").checked = S.combine;
     setValue("combined-name", S.combined_name);
     $("only-combined").checked = S.only_combined;
+    show($("only-combined-words"), S.only_combined);
     $("by-format").checked = S.by_format;
     $("open-folder").checked = S.open_folder;
     text($("one-dwg-words"), S.one_dwg ? "Views and links are drawn into the sheet's DWG." : "Views and links become DWGs of their own, beside the sheet's DWG.");

@@ -267,7 +267,6 @@ const failures = () => $("failures").querySelectorAll("li").map(li => li.querySe
 const SAVE = "Save the project first: Revit doesn't react while it exports.";
 const ONE = "1 file will replace one that is there. The old one moves to _Export Reports.";
 const many = n => n + " files will replace ones that are there. The old ones move to _Export Reports.";
-const SINGLES = "There will be no single PDFs. If the combined one lacks a sheet, they go into a folder of their own.";
 const NINE = ["A-000 - Cover", "A-001 - General Notes", "A-101 - Finish Plan - Level 1", "A-102 - Ceiling Plan - Level 1", "A-201 - Lobby Elevations"];
 const listedProblems = () => $("problems").hidden ? [] : $("problems").querySelectorAll("li").map(li => li.textContent);
 
@@ -1104,19 +1103,21 @@ which("Permit Set"); await settle();
 assert.equal(label(), "Export 4 files, replace 3");
 ''')
 
-    def test_that_there_will_be_no_single_pdfs_is_said_in_the_foot(self):
+    def test_what_becomes_of_the_single_pdfs_is_said_at_their_box(self):
         self.run_page(r'''
 await control("no_cache");
 await open();
 which("All sheets"); await settle();
 tap($("combine")); await settle(); tap($("only-combined")); await settle();
-assert.equal(note(), SINGLES + " " + SAVE); assert.equal($("short-note").textContent, SINGLES); assert.ok(shown("save-first"));
+assert.ok(shown("only-combined-words")); assert.equal($("only-combined-words").textContent, "If a sheet is missing in it, the single ones go into a folder of their own.");
+assert.equal(note(), SAVE, "the foot has enough to say");
+tap($("only-combined")); await settle(); assert.ok(!shown("only-combined-words")); tap($("only-combined")); await settle();
 for (const name of NINE) await control("write", name + ".pdf");
 comeBack(); await settle();
 // No single one goes into the folder, so none of those there is replaced.
-assert.equal(note(), SINGLES + " " + SAVE); assert.equal(label(), "Export 9 files"); assert.deepEqual(notesOf("A-000"), []);
+assert.equal(note(), SAVE); assert.equal(label(), "Export 9 files"); assert.deepEqual(notesOf("A-000"), []);
 await control("write", "Tower Combined.pdf"); comeBack(); await settle();
-assert.equal(note(), ONE + " " + SINGLES + " " + SAVE); assert.equal(label(), "Export 9 files, replace 1");
+assert.equal(note(), ONE + " " + SAVE); assert.equal(label(), "Export 9 files, replace 1");
 tap($("combine")); await settle();
 assert.equal(note(), many(5) + " " + SAVE, "without a combined one the single ones are written");
 ''')
