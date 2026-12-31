@@ -154,14 +154,18 @@ if not hasattr(Ellipse, "Distance"):
     Ellipse.Distance = lambda self, point: min(point.DistanceTo(self.Evaluate(part / 400.0, True)) for part in range(401))         # near enough for its own middle and ends
 
 
-def _failing(self):
-    return [ElementId(value) for value in revit_curves.Message.ids]
+class Message(revit_curves.Message):
+    """``ids`` are the numbers of the elements that a warning is about."""
+    ids = ()
 
+    def GetFailureDefinitionId(self):
+        return "CurvesOverlap" if self.text.startswith("Highlighted lines overlap") else "Other"
 
-# What a warning is about. ``ids`` are the numbers of its elements.
-revit_curves.Message.ids = ()
-revit_curves.Message.GetFailureDefinitionId = lambda self: "CurvesOverlap" if self.text.startswith("Highlighted lines overlap") else "Other"
-revit_curves.Message.GetFailingElementIds, revit_curves.Message.GetAdditionalElementIds = _failing, lambda self: []
+    def GetFailingElementIds(self):
+        return [ElementId(value) for value in Message.ids]
+
+    def GetAdditionalElementIds(self):
+        return []
 
 
 class Selection(object):
@@ -256,7 +260,7 @@ def project(family=False, year="2026", lines=None):
     doc.ActiveView = doc.view = View(doc, "Level 1")
     doc.plane = revit_curves.SketchPlane(doc)
     doc.OwnerFamily, doc.refuses_regions, doc.refuses_corners = plain(FamilyPlacementType="OneLevelBased"), "", True
-    doc.IsReadOnly = False
+    doc.IsReadOnly, doc.message = False, Message
     doc.Application = plain(VersionNumber=year, ShortCurveTolerance=0.0026, DocumentChanged=revit_curves.revit_families.Event())
     doc.solid, doc.hatch = Pattern(doc, "Solid fill", True), Pattern(doc, "Diagonal up", False)
     doc.fills = [FilledRegionType(doc, "Wood 2", doc.hatch, color(120, 80, 40)), FilledRegionType(doc, "Carpet", None, None, doc.solid, color(200, 60, 60)), FilledRegionType(doc, "Wood 10")]
