@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-curve-boolean] {{ tab_display }} regions from curves
+
+## [TB-{{ tab_id }}-curve-boolean-elements] Elements Panel
+
+```yaml
+tools:
+  - id: curve-boolean
+    display_name: Curve Boolean
+    type: PushButton
+    category: elements
+    risk: Medium
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Make lines, filled regions or masking regions from the areas that selected lines, arcs and ellipses enclose, with an offset if wanted, and delete the selected curves only when asked to. One undoable step.
+    source_path: {{ button_path }}
+```

@@ -1,0 +1,694 @@
+"use strict";
+/* Curve Boolean: the window (generated, managed file).
+   Python finds the regions, works out what would be made and makes it. This file keeps what is chosen, asks for a
+   preview after each change, one call at a time, says what it means, and asks for the one change in Revit.
+   region-drawing.js draws the curves and the regions. */
+(function () {
+  var bridge = window.{{ ns }}, ui = window.{{ ns }}ui;
+  var $ = function (id) { return document.getElementById(id); };
+
+  var SLOW_MS = 400, SAY_MS = 500, TYPE_MS = 200, ZOOM = 1.25;
+  var OUTPUTS = ["lines", "fills", "masks"];
+  var NOUNS = { lines: "lines", fills: "filled regions", masks: "masking regions" };
+  var KINDS = { detail: "Detail lines", model: "Model lines", symbolic: "Symbolic lines" };
+  var NOTHING = "Click the areas you want to use.";
+  var STILL = "The curves from before are still here.";
+  var CLICK = "Click an area to use it, or drag across several.";
+  var GIVE = "Click an area to give it the other type. To take areas out again, uncheck 'Give some areas another fill type'.";
+  var UNCHANGED = "Nothing changed. Your curves are as they were.";
+  var BROKEN = "The page stopped working, so nothing can be changed. Close this window and run the tool again.";
+  var BROKEN_MAKING = "The page stopped working while Revit was making this. Check the project; one Undo takes it back. " +
+    "Then close this window and run the tool again.";
+
+  var S = {
+    data: null, settings: null, model: null, drawing: null,
+    seq: 0, asked: -1, shown: -1, epoch: 0, flight: false, timer: null, loading: false, ready: false, first: true,
+    slow: false, slowTimer: null, sayTimer: null, said: "",
+    another: false, other: null,          // "another type", and the one that single regions get
+    early: false, failure: "", failed: "", why: "",
+    picking: false, executing: false, stuck: false, broken: ""
+  };
+
+  function copy(value) { return JSON.parse(JSON.stringify(value)); }
+  function reasonOf(error) { return (error && error.message) || String(error); }
+  function sentence(words) { return /[.!?…]$/.test(words) ? words : words + "."; }
+  function count(number, one, many) { return number + " " + (number === 1 ? one : many || one + "s"); }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function text(id, words) { if ($(id).textContent !== words) $(id).textContent = words; }
+  function show(id, on) { if ($(id).hidden === on) $(id).hidden = !on; }
+  function lock(element, on) { if (on) element.setAttribute("aria-disabled", "true"); else element.removeAttribute("aria-disabled"); }
+  function isLocked(element) { return element.getAttribute("aria-disabled") === "true"; }
+  function toggleClass(element, name, on) { element.classList[on ? "add" : "remove"](name); }
+  function make(tag, className, words, parent) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (words) node.textContent = words;
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+  function focusOn(node) { node.focus({ preventScroll: true }); }
+  function oneColumn() { return window.matchMedia("(max-width: 760px)").matches; }
+
+  /* ================================================================
+     Errors
+     ================================================================ */
+  function report(message, stack) {
+    if (!bridge || !bridge.hosted) { console.error("client_error:", message, stack); return; }
+    bridge.call("client_error", { message: String(message), stack: String(stack || "") }).catch(function () {});
+  }
+  // Nothing on the page can be trusted now, so only Cancel is left.
+  function stop(message) {
+    if (S.broken) return;
+    if (S.executing && message === BROKEN) message = BROKEN_MAKING;
+    S.broken = message;
+    S.seq += 1;                       // whatever is still on its way is out of date
+    clearTimeout(S.sayTimer);
+    clearTimeout(S.timer);
+    stopWaiting();
+    $("main-body").inert = true;
+    show("hint", false);
+    text("note-words", message);
+    toggleClass($("action-note"), "problem", true);
+    text("tool-state", "Stopped");
+    lock($("btn-apply"), true);
+    lock($("btn-close"), false);
+    ui.announce(message);
+    $("btn-close").focus();
+  }
+  function breakDown(error) {
+    report(reasonOf(error), error && error.stack);
+    stop(BROKEN);
+  }
+  window.addEventListener("error", function (event) {
+    report(event.message, event.error && event.error.stack);
+    stop(BROKEN);
+  });
+  window.addEventListener("unhandledrejection", function (event) { breakDown(event.reason); });
+
+  /* ================================================================
+     What is chosen
+     ================================================================ */
+  function isChosen(id) { return S.settings.selected.indexOf(id) >= 0; }
+  function fillOf(id) { return S.data.fills.filter(function (each) { return each.id === id; })[0]; }
+  function painting() { return S.another && S.settings.output === "fills"; }
+  // Whether the user can change something now. After a reading that failed, the areas on screen may not be Python's.
+  function free() { return S.ready && !S.broken && !S.executing && !S.picking && !S.loading && S.failed !== "data"; }
+  // Puts a region in or takes it out. Returns whether that changed anything.
+  function put(id, on) {
+    var chosen = S.settings.selected, at = chosen.indexOf(id), changed = false;
+    if (on && at < 0) {
+      chosen.push(id);
+      chosen.sort(function (one, other) { return one - other; });
+      changed = true;
+    } else if (!on && at >= 0) {
+      chosen.splice(at, 1);
+      delete S.settings.given[id];
+      return true;
+    }
+    if (on && painting()) {
+      var own = S.other === S.settings.fill ? undefined : S.other;
+      if (S.settings.given[id] !== own) {
+        if (own === undefined) delete S.settings.given[id];
+        else S.settings.given[id] = own;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+  // A click on a region. Returns whether a drag that goes on from it takes in.
+  function press(id) {
+    if (!free()) return true;
+    var on = painting() || !isChosen(id);
+    change(function () { return put(id, on); });
+    return on;
+  }
+  function sweep(id, adding) { if (free()) change(function () { return put(id, adding); }); }
+  function takeAll() {
+    if (!free()) return;
+    change(function () {
+      return S.data.regions.filter(function (region) { return !isChosen(region.id); }).map(function (region) { return put(region.id, true); }).length > 0;
+    });
+  }
+  function takeNone() {
+    if (!free() || !S.settings.selected.length) return;
+    change(function () {
+      S.settings.selected = [];
+      S.settings.given = {};
+      return true;
+    });
+  }
+  function nameOf(id, number, of) {
+    var region = S.data.regions[id], on = isChosen(id), type = on && S.settings.output === "fills" && S.settings.given[id];
+    return "Area " + number + " of " + of + ", " + region.area + ", " + (on ? "chosen" : "not chosen") +
+      (type && fillOf(type) ? ", " + fillOf(type).name : "");
+  }
+  function view() {
+    var chosen = {};
+    S.settings.selected.forEach(function (id) { chosen[id] = true; });
+    return {
+      // Without a result there is nothing else to show.
+      chosen: chosen, only: $("chk-only").checked && S.settings.selected.length > 0, shapes: S.model ? S.model.shapes : [], name: nameOf,
+      typeOf: function (id) {
+        if (S.settings.output !== "fills") return null;
+        return S.settings.given[id] === undefined ? S.settings.fill : S.settings.given[id];
+      }
+    };
+  }
+
+  /* ================================================================
+     The rail
+     ================================================================ */
+  function options(select, list) {
+    var key = JSON.stringify(list);
+    if (select.getAttribute("data-list") === key) return;
+    select.setAttribute("data-list", key);
+    clear(select);
+    list.forEach(function (each) {
+      make("option", "", each.name, select).setAttribute("value", each.value);
+    });
+  }
+  // A small sample of a fill type: its color, solid or hatched.
+  function svgSpace() { return $("drawing").namespaceURI; }
+  function sample(holder, fill) {
+    function el(name, attributes) {
+      var node = document.createElementNS(svgSpace(), name);
+      Object.keys(attributes).forEach(function (key) { node.setAttribute(key, attributes[key]); });
+      holder.appendChild(node);
+    }
+    var key = fill ? fill.color + fill.solid : "";
+    if (holder.getAttribute("data-look") === key && holder.firstChild) return;
+    holder.setAttribute("data-look", key);
+    clear(holder);
+    var color = fill && fill.color;
+    el("rect", color ? { x: 0, y: 0, width: 28, height: 16, fill: color, "fill-opacity": fill.solid ? "1" : ".2" } : { x: 0, y: 0, width: 28, height: 16, fill: "none" });
+    if (color && !fill.solid) el("path", { d: "M2 16L14 0M10 16L22 0M18 16L28 3M0 8L6 0", stroke: color, "stroke-width": "2.5", fill: "none" });
+    el("rect", { "class": "cb-swatch__edge", x: 0.5, y: 0.5, width: 27, height: 15 });
+  }
+  function swatch(parent, fill) {
+    var holder = document.createElementNS(svgSpace(), "svg");
+    holder.setAttribute("class", "cb-swatch");
+    holder.setAttribute("viewBox", "0 0 28 16");
+    holder.setAttribute("aria-hidden", "true");
+    parent.appendChild(holder);
+    sample(holder, fill);
+  }
+  // The types that the chosen regions have: the one for all first.
+  function inUse() {
+    var found = {};
+    S.settings.selected.forEach(function (id) {
+      var type = S.settings.given[id] === undefined ? S.settings.fill : S.settings.given[id];
+      found[type] = (found[type] || 0) + 1;
+    });
+    return S.data.fills.filter(function (fill) { return found[fill.id]; })
+      .sort(function (one, other) { return (other.id === S.settings.fill) - (one.id === S.settings.fill); })
+      .map(function (fill) { return { fill: fill, regions: found[fill.id] }; });
+  }
+  function paintTypes() {
+    var given = Object.keys(S.settings.given).length > 0;
+    var rows = S.settings.output === "fills" && (S.another || given) ? inUse() : [];
+    show("types-block", rows.length > 0);
+    show("btn-one-type", given);
+    var key = JSON.stringify(rows);
+    if ($("types").getAttribute("data-list") === key) return;
+    $("types").setAttribute("data-list", key);
+    clear($("types"));
+    rows.forEach(function (row) {
+      var item = make("li", "", "", $("types"));
+      swatch(item, row.fill);
+      make("span", "", row.fill.name + ", " + count(row.regions, "area"), item);
+    });
+  }
+  // What the controls show.
+  function paintRail() {
+    var data = S.data, settings = S.settings, output = settings.output, offered = data.outputs;
+    var fills = output === "fills", chosen = settings.selected.length, total = data.regions.length;
+    text("count-words", chosen + " of " + count(total, "area") + " chosen.");
+    $("chk-combine").checked = settings.combine;
+    text("combine-words", settings.combine ? "One outline goes around areas that touch." : "Each area gets its own outline.");
+    OUTPUTS.forEach(function (name) {
+      show("lbl-" + name, offered.indexOf(name) >= 0);
+      $("out-" + name).checked = name === output;
+    });
+    $("outputs").style.setProperty("--n", String(offered.length));
+    $("outputs").style.setProperty("--i", String(Math.max(0, offered.indexOf(output))));
+    text("output-note", data.note);
+    show("output-note", !!data.note);
+    show("lines-words", output === "lines");
+    text("lines-words", KINDS[data.kind] + ", in the style of the curves they are pieces of.");
+    show("fill-block", fills);
+    show("style-block", output !== "lines");
+    if (fills) {
+      var types = data.fills.map(function (fill) { return { name: fill.name, value: String(fill.id) }; });
+      options($("sel-fill"), types);
+      $("sel-fill").value = String(settings.fill);
+      sample($("swatch-fill"), fillOf(settings.fill));
+      show("chk-another-row", data.fills.length > 1);
+      $("chk-another").checked = S.another;
+      show("another-block", painting());
+      if (painting()) {
+        options($("sel-other"), types);
+        $("sel-other").value = String(S.other);
+        sample($("swatch-other"), fillOf(S.other));
+      }
+    }
+    options($("sel-style"), [{ name: "As Revit draws it", value: "" }].concat(data.styles.map(function (style) { return { name: style.name, value: String(style.id) }; })));
+    $("sel-style").value = settings.style === null ? "" : String(settings.style);
+    paintTypes();
+    text("click-words", painting() ? GIVE : CLICK);
+    text("space-words", painting() ? "Space gives it this type" : "Space takes one in or out");
+    text("offset-words", "A length, such as " + data.example + ". Positive is larger, negative is smaller.");
+    if ($("offset").value !== settings.offset && document.activeElement !== $("offset")) $("offset").value = settings.offset;
+    $("chk-delete").checked = settings["delete"];
+    show("delete-words", settings["delete"]);
+    var curves = data.curves.length;
+    text("delete-words", curves === 1 ? "The curve goes. One Undo brings it back."
+      : "All " + curves + " curves go, also those that no area uses. One Undo brings them back.");
+  }
+  // The offset is marked when what keeps the preview from being made is about it.
+  function paintOffset() {
+    var model = S.model, field = $("offset");
+    var wrong = !!model && S.shown === S.seq && !model.can_run && /offset/i.test(model.problem) && S.settings.offset !== "" && S.settings.offset !== "0";
+    if (wrong) field.setAttribute("aria-invalid", "true"); else field.removeAttribute("aria-invalid");
+    field.setAttribute("aria-describedby", "offset-words" + (wrong ? " note-words" : ""));
+  }
+  function otherThan(fill) {
+    var found = S.data.fills.filter(function (each) { return each.id !== fill; })[0];
+    return found ? found.id : fill;
+  }
+
+  /* ================================================================
+     The header and the foot
+     ================================================================ */
+  // What the button would make, in words.
+  function makes() {
+    var model = S.model, words = "Makes " + model.what + ": " + model.area + ", " + model.around + " around.";
+    return words + (S.settings["delete"] ? " Deletes the curves you selected." : "");
+  }
+  // [what the foot says, whether it is a problem], or null to leave it as it is while an answer is on its way.
+  function footNote() {
+    if (S.executing) {
+      return S.stuck ? ["This is made, but the window did not close by itself. Close it.", true]
+        : ["Revit is making it. The window closes when it is done.", false];
+    }
+    if (S.failure) {
+      return [S.failure + " Press the button to try again" + (S.failed === "data" ? ", or close this window and run the tool again." : "."), true];
+    }
+    if (!S.ready || S.loading) return ["Reading the curves…", false];
+    if (S.why) return [S.why, true];                  // why a press did nothing, until something changes
+    if (S.shown !== S.seq && S.early) return ["The preview is updating. Check it, then press the button again.", false];
+    if (S.slow) return ["Updating the preview…", false];
+    if (S.shown !== S.seq) return null;
+    if (!S.model.can_run) return [S.model.problem, S.settings.selected.length > 0];
+    return [(S.early ? "Check the preview, then press again. " : "") + makes(), false];
+  }
+  function buttonLabel() {
+    if (S.failure) return "Try again";
+    var words = "Make " + (S.model && S.model.can_run ? S.model.what : NOUNS[S.settings ? S.settings.output : "lines"]);
+    return S.data && S.settings["delete"] ? words + ", delete " + count(S.data.curves.length, "curve") : words;
+  }
+  function stateWords() {
+    if (S.executing) return S.stuck ? "Made" : "Making…";
+    if (S.picking) return "Picking in Revit";
+    if (S.failure) return S.failed === "data" ? "Curves not read" : "Preview not current";
+    if (!S.ready || S.loading) return "Reading the curves…";
+    if (S.slow) return "Updating the preview…";
+    return "Nothing made yet";
+  }
+  function paint() {
+    if (S.broken) return;
+    var note = footNote(), button = $("btn-apply");
+    if (note) {
+      text("note-words", note[0]);
+      toggleClass($("action-note"), "problem", note[1]);
+    }
+    toggleClass($("canvas-wrap"), "cb-stale", S.slow && !S.executing);
+    if (!S.executing) text("apply-label", buttonLabel());
+    if (S.executing || S.picking || S.loading) lock(button, true);
+    else if (S.failure) lock(button, false);        // pressing asks again, and makes nothing
+    else if (!S.ready) lock(button, true);
+    else if (S.shown === S.seq) lock(button, !S.model.can_run);
+    lock($("btn-pick"), S.executing || S.picking || S.loading);
+    lock($("btn-close"), S.executing && !S.stuck);
+    text("btn-close", S.stuck ? "Close" : "Cancel");
+    text("tool-state", stateWords());
+    show("hint", !!S.data && !S.settings.selected.length && !S.loading && S.failed !== "data");
+  }
+  // In one column the page is scrolled as a whole: what the user is at stays in place when something above it changes.
+  function inPlace(change) {
+    var held = document.activeElement;
+    var keeps = oneColumn() && held && held !== document.body && $("main-body").contains(held) ? held : null;
+    var before = keeps ? keeps.getBoundingClientRect().top : 0;
+    change();
+    var moved = keeps && !gone(keeps) ? keeps.getBoundingClientRect().top - before : 0;
+    if (moved) window.scrollBy(0, moved);
+  }
+  function gone(node) {
+    for (var each = node; each; each = each.parentNode) if (each.hidden) return true;
+    return false;
+  }
+  // Everything, after a change of what is chosen. What had the keyboard can be gone: the drawing takes it then.
+  function paintAll() {
+    if (S.broken) return;
+    var held = document.activeElement;
+    inPlace(function () {
+      if (S.data) {
+        paintRail();
+        S.drawing.paint(view());
+        paintOffset();
+      }
+      paint();
+    });
+    if (held && held !== document.body && gone(held)) focusOn($("canvas-wrap"));
+  }
+
+  /* ================================================================
+     How calls travel: one at a time, and only the last answer counts
+     ================================================================ */
+  function stopWaiting() {
+    clearTimeout(S.slowTimer);
+    S.slowTimer = null;
+    S.slow = false;
+  }
+  function pump() {
+    if (S.broken || S.loading || !S.data || S.flight || S.timer !== null || S.asked === S.seq) return;
+    var seq = S.asked = S.seq, epoch = S.epoch;
+    S.flight = true;
+    if (!S.slowTimer && !S.slow) S.slowTimer = setTimeout(function () { S.slow = true; paint(); }, SLOW_MS);
+    bridge.call("preview", { settings: copy(S.settings) }).then(function (model) {
+      S.flight = false;
+      if (seq !== S.seq || epoch !== S.epoch) { pump(); return; }
+      stopWaiting();
+      take(model, seq);
+    }, function (error) {
+      S.flight = false;
+      report("preview failed: " + reasonOf(error), error.stack);
+      if (seq !== S.seq || epoch !== S.epoch) { pump(); return; }
+      stopWaiting();
+      S.failure = "The preview could not be made: " + sentence(reasonOf(error));
+      S.failed = "preview";
+      paintAll();
+      sayNote();
+    }).catch(breakDown);
+  }
+  function take(model, seq) {
+    var opening = S.first;
+    S.model = model;
+    S.shown = seq;
+    S.ready = true;
+    S.first = false;
+    S.failure = S.failed = "";
+    $("main-body").inert = false;
+    paintAll();
+    clearTimeout(S.sayTimer);
+    if (opening) {
+      S.said = model.can_run ? makes() : model.problem;
+      // Why a press did nothing has been announced, and stays in the foot.
+      if (!S.why) ui.announce(count(S.data.regions.length, "area") + " found. " + NOTHING);
+    } else {
+      S.sayTimer = setTimeout(sayChange, SAY_MS);
+    }
+  }
+  function sayChange() {
+    if (!S.model || S.shown !== S.seq) return;
+    var words = S.model.can_run ? makes() : S.model.problem;
+    if (words !== S.said) ui.announce(words);
+    S.said = words;
+  }
+  // ``alter`` changes the settings and says whether it did. A typed change waits for the typing to end.
+  function change(alter, typed) {
+    if (!free()) { paintAll(); return; }
+    if (!alter()) { paintAll(); return; }
+    S.seq += 1;
+    S.early = false;
+    S.why = S.failure = S.failed = "";
+    clearTimeout(S.timer);
+    S.timer = typed ? setTimeout(function () { S.timer = null; pump(); }, TYPE_MS) : null;
+    pump();
+    paintAll();
+  }
+  function setting(key, value, typed) {
+    change(function () {
+      if (S.settings[key] === value) return false;
+      S.settings[key] = value;
+      return true;
+    }, typed);
+  }
+
+  /* ================================================================
+     The curves
+     ================================================================ */
+  // What was chosen before stays, where it can, and the areas only when they are the very same.
+  function takeData(data, again) {
+    var before = S.data, settings = S.settings;
+    var same = again && before && JSON.stringify(before.regions) === JSON.stringify(data.regions);
+    S.data = data;
+    function there(list, id) { return list.some(function (each) { return each.id === id; }); }
+    if (!settings) {
+      settings = S.settings = copy(data.settings);
+      settings.offset = settings.offset || "0";
+    } else {
+      if (data.outputs.indexOf(settings.output) < 0) settings.output = "lines";
+      if (!there(data.fills, settings.fill)) settings.fill = data.fills.length ? data.fills[0].id : null;
+      if (!there(data.styles, settings.style)) settings.style = null;
+      if (!same) {
+        settings.selected = [];
+        settings.given = {};
+      }
+      Object.keys(settings.given).forEach(function (id) { if (!there(data.fills, settings.given[id])) delete settings.given[id]; });
+    }
+    if (!there(data.fills, S.other) || S.other === settings.fill) S.other = otherThan(settings.fill);
+    if (!same) {
+      S.model = null;
+      S.drawing.show(data);
+    }
+  }
+  // Asks for the areas, then a preview of them. ``again`` is after the curves may have changed.
+  function load(again) {
+    S.loading = true;
+    S.failure = S.failed = "";
+    S.epoch += 1;
+    var epoch = S.epoch;
+    clearTimeout(S.timer);
+    S.timer = null;
+    stopWaiting();
+    paint();
+    bridge.call("init_data").then(function (data) {
+      if (epoch !== S.epoch || S.broken) return;
+      S.loading = false;
+      takeData(data, again);
+      S.seq += 1;
+      paintAll();
+      pump();
+    }, function (error) {
+      report("init_data failed: " + reasonOf(error), error.stack);
+      if (epoch !== S.epoch || S.broken) return;
+      S.loading = false;
+      S.failure = "The curves could not be read: " + sentence(reasonOf(error));
+      S.failed = "data";
+      paint();
+      sayNote();
+      $("btn-close").focus();           // never on a button that starts something
+    }).catch(breakDown);
+  }
+  function sayWhy(words) {
+    S.why = words;
+    paint();
+    ui.announce(words);
+  }
+  function pickAgain() {
+    if (!free()) return;
+    S.picking = true;
+    S.why = "";
+    paint();
+    bridge.call("pick_again").then(function (result) {
+      S.picking = false;
+      if (result && result.picked) {
+        S.settings["delete"] = false;                 // it was meant for the curves from before
+        S.first = true;
+        S.early = false;
+        S.shown = -1;
+        load(false);
+      } else if (result && result.why) {
+        sayWhy(sentence(result.why) + " " + STILL);
+      } else {
+        paint();
+        ui.announce(UNCHANGED);
+      }
+      $("btn-pick").focus();
+    }, function (error) {
+      S.picking = false;
+      report("pick_again failed: " + reasonOf(error), error.stack);
+      sayWhy(sentence(reasonOf(error)));
+      $("btn-pick").focus();
+    }).catch(breakDown);
+  }
+
+  /* ================================================================
+     The buttons
+     ================================================================ */
+  function sayNote() { ui.announce($("note-words").textContent); }
+  // A press that can't run says why, and in one column brings the reason into sight.
+  function explain() {
+    sayNote();
+    if (oneColumn()) $("action-note").scrollIntoView({ block: "nearest" });
+  }
+  function pressApply() {
+    if (S.broken || S.executing || S.picking || S.loading) return;
+    if (S.failure) {                                  // only what failed is asked for again
+      if (S.failed === "data") { load(false); sayNote(); return; }
+      S.failure = S.failed = "";
+      S.asked = -1;
+      pump();
+      paintAll();
+      sayNote();
+      return;
+    }
+    if (!S.ready) return;
+    if (S.shown !== S.seq) {                          // what runs is what the user has seen
+      S.early = true;
+      if (S.timer !== null) {
+        clearTimeout(S.timer);
+        S.timer = null;
+      }
+      pump();
+      paint();
+      sayNote();
+      return;
+    }
+    if (!S.model.can_run) { explain(); return; }
+    execute();
+  }
+  // The window is free again after nothing was made.
+  function back(words) {
+    S.executing = false;
+    $("main-body").inert = false;
+    ui.setState("ready");
+    sayWhy(words);
+    $("canvas-wrap").focus({ preventScroll: true });       // never on the button that makes
+  }
+  function execute() {
+    S.executing = true;
+    S.early = false;
+    S.why = "";
+    clearTimeout(S.sayTimer);
+    $("main-body").inert = true;
+    ui.setState("submitting");
+    paint();
+    sayNote();
+    bridge.call("execute", { revision: S.model.revision }).then(function (result) {
+      if (result && result.made) {
+        return bridge.close().catch(function (error) {
+          report("close failed: " + reasonOf(error), error.stack);
+          S.stuck = true;
+          paint();
+          sayNote();
+          $("btn-close").focus();
+        });
+      }
+      if (!result || !result.why) throw new Error("Revit did not answer.");
+      back(result.why);
+      if (result.again) load(true);
+    }).catch(function (error) {
+      back("Nothing was made: " + sentence(reasonOf(error)));
+      S.seq += 1;                                     // Python may have another model now
+      pump();
+      paintAll();
+    }).catch(breakDown);
+  }
+  function close() {
+    if (isLocked($("btn-close"))) return;
+    bridge.close().catch(function (error) { report("close failed: " + reasonOf(error), error.stack); });
+  }
+  function askToClose() {
+    var one = S.settings.selected.length === 1;
+    ui.ask({ title: "Close Curve Boolean?", body: "Nothing is made yet from the " + (one ? "area" : "areas") + " you chose.",
+      confirm: "Close", cancel: "Keep working" }).then(function (yes) { if (yes) close(); }).catch(breakDown);
+  }
+  // Escape lets go of one thing at a time. The kit closes an open menu or question before this hears of it.
+  function escape(event) {
+    if (event.defaultPrevented || S.broken || ui.dialogOpen()) return;
+    if (S.executing) {
+      if (!S.stuck) event.preventDefault();
+      return;
+    }
+    if (painting()) {
+      var inside = $("another-block").contains(document.activeElement);
+      S.another = false;
+      paintAll();
+      if (inside) focusOn($("chk-another"));
+      ui.announce("Another type is off.");
+    } else if (S.settings && S.settings.selected.length) {
+      askToClose();
+    } else {
+      return;
+    }
+    event.preventDefault();
+  }
+
+  /* ================================================================
+     Wiring
+     ================================================================ */
+  function on(id, name, handler) { $(id).addEventListener(name, handler); }
+  function wire() {
+    on("chk-combine", "change", function () { setting("combine", $("chk-combine").checked); });
+    OUTPUTS.forEach(function (name) { on("out-" + name, "change", function () { setting("output", name); }); });
+    on("sel-fill", "change", function () {
+      var fill = Number($("sel-fill").value);
+      if (free() && S.other === fill) S.other = otherThan(fill);
+      setting("fill", fill);
+    });
+    on("sel-style", "change", function () { setting("style", $("sel-style").value ? Number($("sel-style").value) : null); });
+    on("chk-another", "change", function () {
+      S.another = $("chk-another").checked;
+      paintAll();
+    });
+    on("sel-other", "change", function () {
+      S.other = Number($("sel-other").value);
+      paintAll();
+    });
+    on("btn-one-type", "click", function () {
+      focusOn($("chk-another"));                    // the button goes with what it takes back
+      change(function () {
+        S.settings.given = {};
+        return true;
+      });
+    });
+    on("offset", "input", function () { setting("offset", $("offset").value, true); });
+    on("chk-delete", "change", function () { setting("delete", $("chk-delete").checked); });
+    on("chk-only", "change", function () { if (S.data) S.drawing.paint(view()); });
+    on("btn-all", "click", takeAll);
+    on("btn-none", "click", takeNone);
+    on("btn-zoom-in", "click", function () { S.drawing.zoom(ZOOM); });
+    on("btn-zoom-out", "click", function () { S.drawing.zoom(1 / ZOOM); });
+    on("btn-fit", "click", function () { S.drawing.frame(); });
+    on("btn-pick", "click", pickAgain);
+    on("btn-apply", "click", pressApply);
+    on("btn-close", "click", close);
+    bridge.onCloseRequest(function () { if (!S.executing || S.stuck) close(); });
+    // In Revit, Escape reaches the page as this event and not as a key.
+    window.addEventListener("{{ ns }}:escape", escape);
+    window.addEventListener("keydown", function (event) { if (event.key === "Escape") escape(event); });
+    var box = $("canvas-wrap");
+    function measure() { S.drawing.resize(); }
+    if (window.ResizeObserver) new window.ResizeObserver(measure).observe(box);
+    else window.addEventListener("resize", measure);
+  }
+
+  ui.keepWorkspaceOrder($("main-body"));
+  ui.wireResizablePane($("pane-divider"), { layout: $("main-body"), pane: $("control-rail"), property: "--ws-rail",
+    storageKey: "{{ ns }}.curveBoolean.rail", initial: 340, min: 290, max: 520, mainMin: 420 });
+  S.drawing = window.{{ ns }}regions($("canvas-wrap"), {
+    press: press, sweep: sweep,
+    // In one column the wheel scrolls the page. With Ctrl it zooms.
+    wheelToPage: oneColumn,
+    keys: function (on) { toggleClass($("key-words"), "sr-only", !on); }
+  });
+  S.drawing.resize();
+  wire();
+  $("main-body").inert = true;
+  if (!bridge.hosted) {
+    stop("This window needs Revit. Run Curve Boolean from its button.");
+    return;
+  }
+  load(false);
+}());

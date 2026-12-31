@@ -1000,6 +1000,7 @@ const SURFACES = [
   ['array-along-path', 'Array Along Path', 'Places copies of a family or group along lines or walls, with a live preview. Requires the web tool host and the tool UI kit.'],
   ['spline-to-arcs', 'Spline to Arcs', 'Replaces a spline with arcs that follow it closely, with a live preview, and can build walls on them. Requires the web tool host and the tool UI kit.'],
   ['segment-slicer', 'Segment Slicer', 'Splits curves where cutting curves cross them, and can delete what is inside or outside a closed boundary. Requires the web tool host and the tool UI kit.'],
+  ['curve-boolean', 'Curve Boolean', 'Makes lines, filled regions or masking regions from the areas that lines, arcs and ellipses enclose. Requires the web tool host and the tool UI kit.'],
   ['inplace-to-loadable', 'InPlace to Loadable', 'Turns an in-place family into a loadable one, in the same place. Adapted from pyChilizer, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
   ['replace-element', 'Replace Element', 'Puts another family type in the place of the elements you pick, also one of another category, with a preview of what comes along. Requires the web tool host and the tool UI kit.'],
   ['copy-filters', 'Copy Filters', 'Copies view filters, with their look, onto view templates. After EF-Tools, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
