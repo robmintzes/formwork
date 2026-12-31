@@ -1,0 +1,863 @@
+"use strict";
+/* Custom Spot Elevation: the window (generated, managed file).
+   One question: what should the spot elevation say? Python says what each choice would make. This file keeps what is chosen,
+   draws it, and asks for the spot. It asks one thing at a time, and only the answer to the newest choice counts. */
+(function () {
+  var bridge = window.{{ ns }}, ui = window.{{ ns }}ui;
+  var $ = function (id) { return document.getElementById(id); };
+
+  var SLOW_MS = 500, SAY_MS = 500, MOST = 6, ONE_COLUMN = "(max-width: 760px)";
+  var ENOUGH = 160;                                   // the px of an open list that show about five rows
+  var NONE_WORDS = "No label", CHOOSE = "Choose a label, or No label.";
+  var SEARCHING = "Choose a label from the list, or clear the field.";
+  var PLACED = "It is placed. Close this window.", MORE_FIT = "More labels match. Type more letters.";
+  var STUCK = "This window didn't close. Use the X in its corner.";
+  var WAITING = "Revit is still trying it. Press Place it when the drawing shows it.";
+  var BROKEN = "The page stopped working, so nothing is placed. Close this window and run the tool again.";
+  var BROKEN_PLACING = "The page stopped working while Revit was placing it. Check the view, then close this window and run the tool again.";
+
+  var S = {
+    data: null, kind: null, level: null, label: null, prefix: "", prefixChosen: false,
+    labels: [], labelsFor: undefined, closed: "", picked: false, before: undefined, asking: null, refused: null,
+    shown: null, shownKey: "", shownPlace: "", firstPlace: "", held: false, stuck: false,
+    busy: false, placing: false, made: false, early: false, failed: "", failedIn: "", why: "", broken: "",
+    open: false, options: [], note: "", more: false, from: null, active: 0, said: null, countSaid: "", slowTimer: null, sayTimer: null, slow: false
+  };
+
+  function reasonOf(error) { return (error && error.message) || String(error); }
+  function sentence(words) { return /[.!?…]$/.test(words) ? words : words + "."; }
+  function tidy(words) { return String(words || "").replace(/\s+/g, " ").trim(); }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function text(node, words) { if (node.textContent !== words) node.textContent = words; }
+  function show(node, on) { if (node.hidden === on) node.hidden = !on; }
+  function lock(element, on) { if (on) element.setAttribute("aria-disabled", "true"); else element.removeAttribute("aria-disabled"); }
+  function make(tag, className, words, parent) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (words) node.textContent = words;
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+  function byId(list, id) { return list.filter(function (each) { return String(each.id) === String(id); })[0] || null; }
+  function known(label) { return S.labels.filter(function (each) { return each.label === label; })[0] || null; }
+
+  /* ================================================================
+     Errors
+     ================================================================ */
+  function report(message, stack) {
+    if (!bridge || !bridge.hosted) { console.error("client_error:", message, stack); return; }
+    bridge.call("client_error", { message: String(message), stack: String(stack || "") }).catch(function () {});
+  }
+  // Nothing on the page can be trusted now, so only Cancel is left.
+  function stop(message) {
+    if (S.broken || S.made) return;                   // a spot elevation that is placed stays placed, and Close still works
+    if (S.placing && message === BROKEN) message = BROKEN_PLACING;
+    S.broken = message;
+    S.placing = S.early = false;
+    S.asking = null;
+    stopWaiting();
+    clearTimeout(S.sayTimer);
+    closeList();
+    $("main-body").inert = true;
+    var problem = $("problem");
+    text(problem, message);
+    problem.classList.add("problem");
+    show(problem, true);
+    text($("tool-state"), "Stopped");
+    lock($("btn-place"), true);
+    lock($("btn-cancel"), false);
+    ui.announce(message);
+    $("btn-cancel").focus();
+  }
+  function breakDown(error) {
+    report(reasonOf(error), error && error.stack);
+    stop(BROKEN);
+  }
+  window.addEventListener("error", function (event) {
+    report(event.message, event.error && event.error.stack);
+    stop(BROKEN);
+  });
+  window.addEventListener("unhandledrejection", function (event) { breakDown(event.reason); });
+
+  /* ================================================================
+     What is chosen
+     ================================================================ */
+  function takesPrefix(label) {
+    var found = label ? known(label) : null;
+    return !!label && (!found || found.takes);
+  }
+  // A symbol that takes no new labels only has a label with the prefixes that it has it with.
+  function fitting(found, prefix) { return !S.closed || !found || found.there.indexOf(prefix) >= 0 ? prefix : found.there[0] || ""; }
+  function sentPrefix() { return takesPrefix(S.label) ? fitting(known(S.label), S.prefix) : ""; }
+  // Until the user chooses a prefix, it is one that the symbol has this label with: a new label is for everybody.
+  function usualPrefix(found) { return S.prefixChosen ? S.prefix : (found && found.there[0]) || ""; }
+  function place() { return S.kind + "|" + S.level; }
+  function key() { return JSON.stringify([S.kind, S.level, S.label || "", sentPrefix()]); }
+  function current() { return !!S.shown && S.shownKey === key(); }
+  function written() { return S.label ? (sentPrefix() ? sentPrefix() + " " : "") + S.label : ""; }
+  function pending() { return !!tidy($("search").value); }
+  function typeOf() { return byId(S.data.types, S.kind); }
+  function anySymbol() { return S.data.types.some(function (type) { return type.labels; }); }
+  // Whether pressing the button adds a label to the symbol, which everybody in the project shares.
+  function adds() { return !S.made && !S.failed && !pending() && current() && !S.shown.problem && !!S.shown["new"]; }
+  // Said in the foot, which is always in sight. Never instead of a refusal.
+  function newLine() {
+    return S.why || !adds() ? "" : S.shown.label + " is new to the symbol " + S.shown["new"] + ". Placing it adds the label for everybody in this project.";
+  }
+
+  // Why the button can't be pressed, what to say of the last press, or what pressing it will add: {words, hint, fresh} or null.
+  function problem() {
+    if (S.made) return S.placing ? null : { words: PLACED, hint: true };
+    if (S.stuck) return { words: STUCK };
+    if (S.failed) {
+      return { words: (S.failedIn === "execute" ? "Revit didn't place it. " : "Revit couldn't show this. ") + sentence(S.failed) + " Press Try again." };
+    }
+    if (!S.data) return null;
+    if (pending()) return { words: SEARCHING, hint: true };
+    if (S.label === null) return { words: CHOOSE, hint: true };
+    if (S.why) return { words: S.why };
+    if (current() && S.shown.problem) return { words: S.shown.problem };
+    var line = newLine();
+    return line ? { words: line, hint: true, fresh: true } : null;
+  }
+  function locked() {
+    if (S.broken || S.placing || S.made) return true;
+    if (S.failed) return false;                       // pressing asks again
+    if (!S.data) return true;
+    return pending() || S.label === null || (current() && !!S.shown.problem);
+  }
+
+  /* ================================================================
+     The drawing and the rest of the page
+     ================================================================ */
+  function paintDrawing() {
+    var answered = current(), label = answered && S.shown.label ? S.shown.label : written();
+    var value = S.shown && S.shownPlace === place() ? S.shown.value : "";
+    // Without a symbol there is no target and no label, only the number on the line. Until Revit answers, the last look stands.
+    var symbol = answered ? S.shown.symbol : typeOf().labels && (!!label || !S.shown || S.shown.symbol);
+    if (!symbol) label = "";
+    $("drawing").classList[symbol ? "remove" : "add"]("sp-bare");
+    text($("draw-label"), label);
+    text($("draw-value"), value);
+    var words = [label, value].filter(Boolean).join(", ");
+    var name = "What it will look like" + (words ? (label ? ": " : ": no label, ") + words : "");
+    if ($("drawing").getAttribute("aria-label") !== name) $("drawing").setAttribute("aria-label", name);
+    show($("slow"), S.slow);
+  }
+  // A level note belongs to a type, so it stays while another level or label is being tried.
+  function levelNote() { return S.shown && S.shownPlace.indexOf(S.kind + "|") === 0 ? S.shown.note : ""; }
+  function paintMore() {
+    var type = typeOf(), level = byId(S.data.levels, S.level), note = levelNote();
+    text($("more-summary"), (type ? type.name : "") + (!note && level ? ", from " + level.name : ""));
+    show($("level-row"), !note && S.data.levels.length > 0);
+    text($("level-note"), note);
+    show($("level-note"), !!note);
+  }
+  function paintChips() {
+    Array.prototype.forEach.call($("chips").querySelectorAll("input"), function (input) {
+      var on = S.label !== null && input.getAttribute("data-label") === S.label;
+      if (input.checked !== on) input.checked = on;
+    });
+  }
+  // What can stand before the chosen label. With a symbol that takes no new ones: what it has the label with.
+  function paintPrefix() {
+    var box = $("prefix"), found = known(S.label || ""), sent = sentPrefix(), count = 0, at = 0;
+    Array.prototype.forEach.call(box.querySelectorAll("input"), function (input) {
+      var prefix = input.getAttribute("data-prefix"), chosen = prefix === sent;
+      var offered = !S.closed || !!found && found.there.indexOf(prefix) >= 0;
+      show(input.parentNode, offered);
+      if (input.checked !== chosen) input.checked = chosen;
+      if (!offered) return;
+      if (chosen) at = count;
+      count += 1;
+    });
+    show($("prefix-row"), takesPrefix(S.label) && count > 1);          // one way only is nothing to choose
+    box.style.setProperty("--n", String(count));
+    box.style.setProperty("--i", String(at));
+  }
+  // Why what stays in the field is no label.
+  function paintRefused() {
+    var field = $("search"), why = S.refused && field.value === S.refused.text ? S.refused.why : "";
+    text($("search-why"), why);
+    show($("search-why"), !!why);
+    if (why) {
+      field.setAttribute("aria-invalid", "true");
+      field.setAttribute("aria-describedby", "search-why");
+    } else {
+      field.removeAttribute("aria-invalid");
+      field.removeAttribute("aria-describedby");
+    }
+  }
+  function paintFoot() {
+    var found = problem(), node = $("problem"), run = $("btn-place");
+    text(node, found ? found.words : "");
+    if (found && !found.hint) node.classList.add("problem");
+    else node.classList.remove("problem");
+    if (found && found.fresh) node.classList.add("sp-fresh");
+    else node.classList.remove("sp-fresh");
+    show(node, !!found);
+    if (found) run.setAttribute("aria-describedby", "problem");
+    else run.removeAttribute("aria-describedby");
+    lock(run, locked());
+    lock($("btn-cancel"), S.placing);
+    text($("btn-cancel"), S.made && !S.placing ? "Close" : "Cancel");
+    text($("place-label"), S.placing ? "Placing it…" : S.failed ? "Try again" : adds() ? "Add label and place it" : "Place it");
+    text($("tool-state"), S.data ? "" : S.failed ? "Project not read" : "Reading the project…");
+  }
+  function paint() {
+    if (S.broken) return;
+    if (S.data) {
+      paintChips();
+      paintDrawing();
+      paintPrefix();
+      paintRefused();
+      paintMore();
+    }
+    paintFoot();
+  }
+
+  /* What a screen reader hears of an answer: only what is different from what it heard last. */
+  function say() {
+    var now = { value: S.shown.value, fresh: newLine(), problem: S.shown.problem || (S.label === null ? CHOOSE : ""), closed: S.labels.length ? "" : S.closed };
+    var said = S.said, parts = [];
+    if (!said) {
+      parts.push("Ready.");
+      var first = now.fresh ? now.value : [written(), now.value].filter(Boolean).join(", ");
+      if (first) parts.push(sentence(first));
+    } else if (now.value && now.value !== said.value) parts.push(sentence(now.value));
+    if (now.fresh && (!said || now.fresh !== said.fresh)) parts.push(now.fresh);
+    if (now.problem && (!said || now.problem !== said.problem)) parts.push(sentence(now.problem));
+    if (now.closed && (!said || now.closed !== said.closed)) parts.push(now.closed);
+    S.said = now;
+    if (parts.length) ui.announce(parts.join(" "));
+  }
+  function sayProblem() {
+    var found = problem();
+    if (found) ui.announce(found.words);
+  }
+
+  /* ================================================================
+     How calls travel: one at a time, and only the last answer counts.
+     ================================================================ */
+  function stopWaiting() {
+    clearTimeout(S.slowTimer);
+    S.slowTimer = null;
+    S.slow = false;
+  }
+  function call(method, args, done, lost) {
+    S.busy = true;
+    bridge.call(method, args).then(function (result) {
+      S.busy = false;
+      if (S.broken) return;
+      done(result);
+    }, function (error) {
+      S.busy = false;
+      if (S.broken) return;
+      report(method + " failed: " + reasonOf(error), error.stack);
+      lost(reasonOf(error));
+    }).catch(breakDown);
+  }
+  function fail(method, reason) {
+    stopWaiting();
+    S.failed = reason;
+    S.failedIn = method;
+    S.early = false;
+    paint();
+    sayProblem();
+  }
+  function pump() {
+    if (S.broken || S.busy || S.placing || S.made || S.failed || !S.data) return;
+    var kind = S.kind, asked = key(), at = place();
+    if (S.labelsFor !== kind) {
+      call("labels", { kind: kind }, function (found) {
+        if (kind !== S.kind) { pump(); return; }
+        offer(found);
+        paint();
+        openList();
+        pump();
+      }, function (reason) { if (kind === S.kind) fail("labels", reason); else pump(); });
+      return;
+    }
+    if (S.asking) { ask(); return; }
+    if (S.shownKey === asked) {
+      // Back at what is shown, while something else was on its way.
+      if (S.slow || S.slowTimer) {
+        stopWaiting();
+        paint();
+      }
+      if (S.early) {
+        S.early = false;
+        press();
+      }
+      return;
+    }
+    if (!S.slowTimer && !S.slow) S.slowTimer = setTimeout(function () {
+      S.slow = true;
+      paint();
+      if (S.said) ui.announce("Trying it in Revit.");     // nothing before the first answer
+    }, SLOW_MS);
+    call("preview", { kind: kind, level: S.level, label: S.label || "", prefix: sentPrefix() }, function (model) {
+      if (asked !== key()) { pump(); return; }
+      stopWaiting();
+      S.shown = model;
+      S.shownKey = asked;
+      S.shownPlace = at;
+      paint();
+      say();
+      var early = S.early;
+      S.early = false;
+      // A press that came before the answer is carried out, unless the answer has news: a new label goes to everybody.
+      if (early && !model.problem && !model["new"] && S.label !== null && !pending()) run();
+      else pump();
+    }, function (reason) { if (asked === key()) fail("preview", reason); else pump(); });
+  }
+  // Whether Revit can have a label of this name. Only then does it join the others.
+  function ask() {
+    var option = S.asking, kind = S.kind, level = S.level;
+    call("preview", { kind: kind, level: level, label: option.label, prefix: option.prefix }, function (model) {
+      if (S.asking !== option || kind !== S.kind) { pump(); return; }
+      S.asking = null;
+      // Nothing would be added to the symbol, and still it can't be: then it is the name.
+      if (model.symbol && model.problem && !model["new"]) refuse(model.problem);
+      else choose(option, level === S.level ? model : null);
+    }, function (reason) {
+      if (S.asking !== option) { pump(); return; }
+      S.asking = null;
+      fail("preview", reason);
+    });
+  }
+  function refuse(why) {
+    S.refused = { text: $("search").value, why: why };
+    paint();
+    ui.announce(S.refused.why);
+    if (document.activeElement === $("search")) $("search-why").scrollIntoView({ block: "nearest" });
+    pump();
+  }
+  // A choice that was made. What was said of the last one no longer holds.
+  function change() {
+    if (S.broken || S.placing || S.made || !S.data) return;
+    S.why = S.failed = "";
+    S.early = S.stuck = false;
+    paint();
+    pump();
+  }
+
+  /* ================================================================
+     Reading what was clicked
+     ================================================================ */
+  function makeChip(label, words, before) {
+    var chip = make("label", "sp-chip", "");
+    var input = make("input", "", "", chip);
+    input.type = "radio";
+    input.name = "sp-label";
+    input.setAttribute("data-label", label);
+    make("span", "", words, chip);
+    input.addEventListener("change", function () {
+      if (!input.checked) return;
+      S.label = label;
+      S.prefix = usualPrefix(known(label));
+      S.picked = true;
+      S.before = undefined;
+      S.asking = S.refused = null;
+      $("search").value = "";
+      closeList();
+      change();
+    });
+    $("chips").insertBefore(chip, before || null);
+    return chip;
+  }
+  function chipFor(label) {
+    return Array.prototype.filter.call($("chips").querySelectorAll("input"), function (input) {
+      return input.getAttribute("data-label") === label;
+    })[0] || null;
+  }
+  // Where the keyboard goes for what is chosen.
+  function home() {
+    var chip = S.label === null ? null : chipFor(S.label);
+    if (!$("labels").hidden) {
+      if (chip && !$("chips").hidden && !chip.parentNode.hidden) return chip;
+      if (!$("combo").hidden) return $("search");
+    }
+    return $("btn-place");
+  }
+  // What the symbol of this type lets be chosen. One that takes no new labels only has its own, and nothing else stays chosen.
+  function offer(found) {
+    var held = $("labels").contains(document.activeElement), was = S.label;
+    S.labels = found.labels;
+    S.closed = found.closed;
+    S.labelsFor = S.kind;
+    var none = !!S.closed && !S.labels.length;
+    if (S.before !== undefined) { S.label = S.before; S.before = undefined; }
+    if (none || (S.closed && S.label && !known(S.label))) {
+      S.before = S.label;                         // it comes back with a symbol that can have it
+      S.label = none ? "" : S.picked ? null : S.data.suggested.filter(known)[0] || null;
+    }
+    S.prefix = usualPrefix(known(S.label || ""));
+    if (S.label !== was) S.early = false;          // the press was for something else
+    Array.prototype.forEach.call($("chips").querySelectorAll("input"), function (input) {
+      var label = input.getAttribute("data-label");
+      show(input.parentNode, !S.closed || !label || !!known(label));
+    });
+    show($("chips"), !none);
+    show($("field-name"), !none);
+    show($("combo"), !none);
+    text($("closed"), none ? S.closed : "");
+    show($("closed"), none);
+    if (none) {
+      S.asking = S.refused = null;
+      $("search").value = "";
+      closeList();
+    }
+    if (held && (none || document.activeElement !== $("search"))) home().focus({ preventScroll: true });
+  }
+  function build(data) {
+    text($("what"), data.what);
+    var chips = $("chips");
+    clear(chips);
+    data.suggested.forEach(function (label) { makeChip(label, label); });
+    makeChip("", NONE_WORDS);
+    show($("labels"), anySymbol());
+    show($("no-symbols"), !anySymbol());
+    var box = $("prefix");
+    clear(box);
+    make("span", "ws-segment__indicator", "", box).setAttribute("aria-hidden", "true");
+    [""].concat(data.prefixes).forEach(function (prefix) {
+      var option = make("label", "", "", box);
+      var input = make("input", "", "", option);
+      input.type = "radio";
+      input.name = "sp-prefix";
+      input.setAttribute("data-prefix", prefix);
+      make("span", "", prefix || "Nothing", option);
+      input.addEventListener("change", function () {
+        if (!input.checked) return;
+        S.prefix = prefix;
+        S.prefixChosen = true;
+        change();
+      });
+    });
+    var types = $("type");
+    clear(types);
+    data.types.forEach(function (type) {
+      make("option", "", type.name + (type.labels ? "" : " (no label)"), types).value = String(type.id);
+    });
+    types.value = String(data.type);
+    var levels = $("level");
+    clear(levels);
+    data.levels.forEach(function (level) { make("option", "", level.name, levels).value = String(level.id); });
+    levels.value = data.level === null ? "" : String(data.level);
+  }
+  function read() {
+    if (S.broken || S.busy) return;
+    S.failed = "";
+    paint();
+    call("init_data", undefined, function (data) {
+      S.data = data;
+      S.kind = data.type;
+      S.level = data.level;
+      var type = typeOf();
+      // The best suggestion, or none when a type can't have one. Without a suggestion nothing is chosen: a guess would be one.
+      S.label = type && !type.labels ? "" : data.suggested.length ? data.suggested[0] : null;
+      S.firstPlace = place();
+      build(data);
+      $("main-body").inert = false;
+      paint();
+      home().focus({ preventScroll: true });
+      pump();
+    }, function (reason) { fail("init_data", reason); });
+  }
+
+  /* ================================================================
+     Another label
+     ================================================================ */
+  function split(words) {
+    var all = tidy(words).toUpperCase(), found = known(all), prefixes = S.data.prefixes;
+    if (!found || found.takes) {
+      for (var i = 0; i < prefixes.length; i += 1) {
+        if (all === prefixes[i]) return { all: all, prefix: prefixes[i], rest: "" };
+        if (all.indexOf(prefixes[i] + " ") === 0) return { all: all, prefix: prefixes[i], rest: all.slice(prefixes[i].length + 1) };
+      }
+    }
+    return { all: all, prefix: "", rest: all };
+  }
+  // Up to six labels that fit, those that the symbol has first, and what was typed when none of them is it.
+  function optionsFor(words) {
+    S.more = false;
+    S.note = "";
+    if (!S.data || !tidy(words)) return [];
+    var typed = split(words);
+    function option(label, takes, before, usual) {
+      var prefix = takes ? fitting(known(label), typed.prefix || usual) : "";
+      return { label: label, takes: takes, prefix: prefix, typed: !!typed.prefix && prefix === typed.prefix, words: before + (prefix ? prefix + " " : "") + label };
+    }
+    var found = S.labels.filter(function (each) {
+      return each.label.indexOf(typed.all) >= 0 || (!!typed.rest && !!typed.prefix && each.takes && each.label.indexOf(typed.rest) >= 0);
+    });
+    var sorted = found.filter(function (each) { return each.there.length; }).concat(found.filter(function (each) { return !each.there.length; }));
+    S.more = sorted.length > MOST;
+    var options = sorted.slice(0, MOST).map(function (each) {
+      return option(each.label, each.takes, "", usualPrefix(each));
+    });
+    var same = S.labels.some(function (each) {
+      return each.label === typed.all || (!!typed.prefix && each.takes && each.label === typed.rest && fitting(each, typed.prefix) === typed.prefix);
+    });
+    if (!same && typed.rest) {
+      if (S.closed) S.note = S.closed;              // in place of "Use …": a line that can't be chosen
+      else if (!S.refused || words !== S.refused.text) options.push(option(typed.rest, true, "Use ", usualPrefix(null)));
+    }
+    return options;
+  }
+  function closeList() {
+    S.open = false;
+    show($("matches"), false);
+    $("search").setAttribute("aria-expanded", "false");
+    $("search").removeAttribute("aria-activedescendant");
+  }
+  // Back to where the page was before the list moved it, and without the room that was made under it.
+  function goBack() {
+    var from = S.from;
+    if (from === null) return;
+    S.from = null;
+    $("room").style.height = "";
+    window.scrollTo(0, from);
+  }
+  function markList() {
+    var list = $("matches");
+    // The line that says there are more stays at the bottom, over the rows that would be there.
+    var covered = S.more && list.children[list.children.length - 1].offsetHeight || 0;
+    Array.prototype.slice.call(list.children, 0, S.options.length).forEach(function (row, index) {
+      row.setAttribute("aria-selected", index === S.active ? "true" : "false");
+      if (index !== S.active) return;
+      $("search").setAttribute("aria-activedescendant", row.id);
+      // Only the list scrolls to it, so that the field stays where it is.
+      if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
+      else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight - covered) list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight + covered;
+    });
+  }
+  // In one column the list is no higher than what is left between the field and the foot. It scrolls itself, so the page
+  // only scrolls when too little is left for that: then the field goes to the top.
+  function fitList() {
+    var list = $("matches");
+    list.style.maxHeight = "";
+    if (!S.open || !window.matchMedia(ONE_COLUMN).matches) return;
+    function left() { return $("foot").getBoundingClientRect().top - list.getBoundingClientRect().top - 8; }
+    var height = list.getBoundingClientRect().height, room = left();
+    if (height <= room) return;
+    if (room < ENOUGH) {
+      if (S.from === null) S.from = window.scrollY;     // where the page was, to go back to when the field is left
+      $("room").style.height = window.innerHeight + "px";     // so that the page can scroll that far
+      $("combo").scrollIntoView({ block: "start" });
+      height = list.getBoundingClientRect().height;
+      room = left();
+    }
+    if (height > room) list.style.maxHeight = Math.max(room, 40) + "px";
+  }
+  // Shows what fits what is in the field, when the field has the keyboard.
+  function openList() {
+    var list = $("matches");
+    if (document.activeElement !== $("search")) return;
+    S.options = optionsFor($("search").value);
+    clear(list);
+    if (!S.options.length && !S.note) { closeList(); return; }
+    $("search").removeAttribute("aria-activedescendant");
+    S.active = 0;
+    S.options.forEach(function (option, index) {
+      var row = make("div", "ws-search__option", "", list);
+      row.id = "match-" + index;
+      row.setAttribute("role", "option");
+      make("span", "ws-search__label", option.words, row);
+      row.addEventListener("click", function () { take(option); });
+    });
+    // Neither line is one of the options: they can't be chosen.
+    if (S.note) make("div", "sp-matches__closed", S.note, list).setAttribute("role", "presentation");
+    if (S.more) make("div", "sp-matches__more", MORE_FIT, list).setAttribute("role", "presentation");
+    S.open = true;
+    show(list, true);
+    $("search").setAttribute("aria-expanded", "true");
+    fitList();
+    markList();
+  }
+  function sayCount() {
+    clearTimeout(S.sayTimer);
+    S.sayTimer = setTimeout(function () {
+      var number = S.options.length;
+      var count = S.more ? "More than " + MOST + " labels fit." : number === 1 ? "1 label to choose." : number ? number + " labels to choose." : "";
+      var words = !S.open ? "" : [count, S.note].filter(Boolean).join(" ");
+      if (words && words !== S.countSaid) ui.announce(words);
+      S.countSaid = words;
+    }, SAY_MS);
+  }
+  // A label from the list. One that nobody has seen yet is asked about first.
+  function take(option) {
+    if (S.broken || S.placing || S.made) return;
+    if (known(option.label) || chipFor(option.label)) { choose(option, null); return; }
+    S.asking = option;
+    S.why = S.failed = "";
+    S.early = false;
+    closeList();
+    paint();
+    pump();
+  }
+  // It joins the others and is chosen. The keyboard goes to it, where Enter places it. ``model`` is what Revit made of it
+  // already, or null.
+  function choose(option, model) {
+    var here = document.activeElement === $("search") || document.activeElement === document.body;
+    if (option.takes) {
+      S.prefix = option.prefix;
+      S.prefixChosen = S.prefixChosen || option.typed;
+    }
+    if (!chipFor(option.label)) {
+      var none = chipFor("");
+      makeChip(option.label, option.label, none.parentNode);
+    }
+    S.label = option.label;
+    S.picked = true;
+    S.before = undefined;
+    S.refused = null;
+    $("search").value = "";
+    S.countSaid = "";
+    closeList();
+    paintChips();
+    goBack();                                       // the drawing shows the label that was just taken
+    if (here) chipFor(option.label).focus();
+    if (model) {
+      S.shown = model;
+      S.shownKey = key();
+      S.shownPlace = place();
+    }
+    change();
+    if (model) say();
+  }
+  function searchKeys(event) {
+    var name = event.key;
+    if (event.isComposing) return;                  // the key belongs to the letters that are being put together
+    if (name === "ArrowDown" || name === "ArrowUp") {
+      event.preventDefault();
+      if (!S.open) { openList(); return; }
+      S.active = Math.max(0, Math.min(S.options.length - 1, S.active + (name === "ArrowDown" ? 1 : -1)));
+      markList();
+    } else if (name === "Enter") {
+      // Meant for the list, so it never places the spot.
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat || S.asking) return;
+      if (S.open && S.options.length) take(S.options[S.active]);
+      else if (S.open) ui.announce(S.note);
+      else if (pending()) {
+        openList();
+        if (!S.open && S.refused) ui.announce(S.refused.why);
+      } else press();
+    }
+  }
+  function clearSearch() {
+    $("search").value = "";
+    S.countSaid = "";
+    S.asking = S.refused = null;
+    closeList();
+    goBack();
+    paint();
+  }
+
+  /* ================================================================
+     Placing
+     ================================================================ */
+  function fix() {
+    var type = typeOf();
+    if (!anySymbol() || (type && !type.labels && S.label)) {
+      openMore(true);
+      $("type").focus();
+    } else home().focus();
+  }
+  // A press that runs nothing says why, and goes to what can be changed.
+  function press() {
+    if (S.made) return;
+    if (S.broken || S.placing || !S.data) {
+      if (S.failed && !S.data) read();
+      return;
+    }
+    if (S.stuck) {
+      // Those words stood where the line about a new label stands, so that is read first.
+      S.stuck = false;
+      paint();
+      if (adds()) { sayProblem(); return; }
+    }
+    if (S.failed) {
+      var again = S.failedIn;
+      S.failed = "";
+      paint();
+      if (again === "execute") press();
+      else pump();
+      return;
+    }
+    if (pending()) {
+      $("search").focus();
+      paint();
+      openList();
+      ui.announce(S.refused && $("search").value === S.refused.text ? S.refused.why : SEARCHING);
+      return;
+    }
+    if (S.label === null) {
+      $("search").focus();
+      ui.announce(CHOOSE);
+      return;
+    }
+    if (!current() || S.busy) {
+      // Only what has been seen is carried out. With another type or level the height has not been seen yet.
+      if ((S.shown ? S.shownPlace : S.firstPlace) === place()) S.early = true;
+      else ui.announce(WAITING);
+      pump();
+      return;
+    }
+    if (S.shown.problem) {
+      sayProblem();
+      fix();
+      return;
+    }
+    run();
+  }
+  function run() {
+    S.placing = true;
+    S.early = false;
+    S.why = "";
+    S.asking = null;
+    stopWaiting();
+    closeList();
+    goBack();
+    $("main-body").inert = true;
+    ui.setState("submitting");
+    ui.announce("Placing it.");
+    paint();
+    call("execute", { kind: S.kind, level: S.level, label: S.label, prefix: sentPrefix() }, function (result) {
+      if (result && result.made) {
+        S.made = true;
+        close(true);                              // the page closes the window, and says nothing more
+        return;
+      }
+      if (!result || typeof result.why !== "string") throw new Error("Revit did not say what happened.");
+      finish();
+      S.why = sentence(result.why);
+      S.labelsFor = undefined;                    // the label may be in the symbol by now
+      S.shownKey = "";
+      paint();
+      fix();
+      ui.announce(S.why);
+      pump();
+    }, function (reason) {
+      finish();
+      fail("execute", reason);
+      fix();
+    });
+  }
+  function finish() {
+    S.placing = false;
+    $("main-body").inert = false;
+    ui.setState("ready");
+  }
+
+  /* ================================================================
+     Buttons and keys
+     ================================================================ */
+  function close(made) {
+    if (!made && S.placing && !S.broken) return;
+    bridge.close().catch(function (error) {
+      report("close failed: " + reasonOf(error), error.stack);
+      if (S.made) stayOpen();
+      else stuck();
+    });
+  }
+  // Nothing is placed and the window is still there.
+  function stuck() {
+    if (S.broken) text($("problem"), S.broken + " " + STUCK);
+    else {
+      S.stuck = true;
+      paint();
+    }
+    ui.announce(STUCK);
+  }
+  // The spot elevation is placed and the window is still there: only closing it is left.
+  function stayOpen() {
+    S.placing = false;
+    ui.setState("done");
+    paint();
+    ui.announce(PLACED);
+    $("btn-cancel").focus();
+  }
+  function openMore(on) {
+    $("more").setAttribute("aria-expanded", String(on));
+    show($("more-panel"), on);
+  }
+  function escape(event) {
+    if (event.defaultPrevented || S.broken) return;
+    event.preventDefault();
+    if (S.placing) return;
+    if (S.open || pending()) {
+      clearSearch();
+      return;
+    }
+    close();
+  }
+  // Enter places it from everywhere but the search field, which answers it itself, and buttons, which are pressed.
+  function enter(event) {
+    if (event.defaultPrevented || S.broken || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+    var target = event.target, tag = String(target && target.tagName || "").toLowerCase();
+    if (tag === "button") return;
+    if (tag === "select") {
+      try { if (target.matches(":open")) return; } catch (error) { /* an older browser can't tell */ }
+    }
+    event.preventDefault();
+    if (!event.repeat) press();
+  }
+  function on(id, name, handler) { $(id).addEventListener(name, handler); }
+  function wire() {
+    on("search", "input", function () {
+      S.asking = null;
+      S.stuck = false;
+      paint();
+      openList();
+      sayCount();
+    });
+    on("search", "focusin", function () { paint(); openList(); });
+    // While a button of the mouse is down, the page stays where it is: it would move what is being clicked.
+    on("search", "blur", function () { closeList(); paint(); if (!S.held) goBack(); });
+    on("search", "keydown", searchKeys);
+    window.addEventListener("resize", fitList);
+    window.addEventListener("pointerdown", function () { S.held = true; }, true);
+    function released() {
+      S.held = false;
+      // After the click that comes with it.
+      if (S.from !== null) setTimeout(function () { if (document.activeElement !== $("search")) goBack(); }, 0);
+    }
+    window.addEventListener("pointerup", released, true);
+    window.addEventListener("pointercancel", released, true);
+    // A press on the list leaves focus in the field.
+    on("matches", "mousedown", function (event) { event.preventDefault(); });
+    on("type", "change", function () {
+      var type = byId(S.data.types, $("type").value);
+      S.kind = type.id;
+      S.refused = null;
+      change();
+    });
+    on("level", "change", function () {
+      S.level = byId(S.data.levels, $("level").value).id;
+      change();
+    });
+    on("more", "click", function () { openMore($("more").getAttribute("aria-expanded") !== "true"); });
+    on("btn-place", "click", press);
+    on("btn-cancel", "click", function () { close(); });
+    // A page that broke always closes: what it was waiting for no longer matters to it.
+    bridge.onCloseRequest(function () { close(); });
+    // In Revit, Escape reaches the page as this event and not as a key.
+    window.addEventListener("{{ ns }}:escape", escape);
+    window.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") escape(event);
+      else if (event.key === "Enter") enter(event);
+    });
+  }
+
+  wire();
+  $("main-body").inert = true;
+  if (!bridge.hosted) {
+    stop("This window needs Revit. Run Custom Spot Elevation from its button.");
+    return;
+  }
+  read();
+}());

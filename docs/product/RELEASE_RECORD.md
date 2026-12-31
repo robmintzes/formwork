@@ -1230,9 +1230,30 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Verification:** `tests/test_curve_boolean.py`, also with random drawings that are measured by throwing darts, on a stand-in for Revit; `tests/test_curve_boolean_page.py`; its Python on pyRevit's IronPython on both .NET runtimes. **The
   port has not been run in Revit.**
 
+## R34 - Custom Spot Elevation (2026-12-30)
+
+- **Authorization:** Rob, 2026-12-30. MIT: no third-party code in it.
+- **Source checkout:** `design-technology`, commit `59d4294a00abc9bcef94b193bee0c85322c6af7f`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R34). SHA-256:
+  - `script.py`: `7338b0997fb2592d94fe17bd6b6cd39834ff4136375833365697b8c8c74f9f92`
+  - `auto_spot_model.py`: `9337350046bf797edb847e9cd5b24308ff02a2b4e9deb7639690753426dc0f6a`
+  - `auto_spot_rules.py`: `a40a2e5b65077a4970e63725adb51d7d1039859406969d0143cd23a5c687cc3f`
+  - `spot_core.py`: `e477ea20419ac6aee2076e14b68678625804cee0d06ce0a03867987da28cf2ba`
+  - `spot_references.py`: `47e0cdfd78203669254830d25f2d255451a28897affcf819ae45ce407b7fe25c`
+- **Kept:** only in elevations and sections; two clicks and then one window; labels that fit the family, the type and the category of what was clicked; T.O. and B.O.; a search that takes new labels, too; the level of the element; trying it out before the window opens;
+  other faces and edges near the click when Revit can't measure on the one that was clicked; a label that is level with the point, on a shoulder of 3/8 in; a label that is new is a copy of a text in the symbol's family, with a Yes/No
+  parameter and a type of its own.
+- **Changed, for other firms:** the labels and rules are in `labels.json`, which a workspace replaces. The source's notes on where they come from are left out. It works with every symbol for spot elevations, and
+  says why when no label can be added to one.
+- **Changed:** the window makes the spot elevation while it is open, so that a refusal costs no clicks. The window shows the label and the number as they will be, and says before that a label is new. When the symbol has a label only with a
+  prefix, that prefix is chosen. Revit's warnings are shown. The symbol's family is read, so that a label is what a type shows and not what it is called, and the window says before the press when a symbol takes no new ones. In the
+  source, a spot elevation without a label shows the one that its type has. What Revit refuses without a word, a symbol, an arrowhead or a level, is looked up afterwards. A face or an edge near the click has to be within half an inch in
+  height. Numbers are written as the type writes them.
+- **Verification:** `tests/test_spot_elevation.py` on a stand-in for Revit; `tests/test_spot_elevation_page.py`; its Python on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R29 and R31 to R33, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R29 and R31 to R34, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

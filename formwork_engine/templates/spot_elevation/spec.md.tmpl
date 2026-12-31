@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-custom-spot-elevation] {{ tab_display }} labeled spot elevations
+
+## [TB-{{ tab_id }}-custom-spot-elevation-annotation] Annotation Panel
+
+```yaml
+tools:
+  - id: custom-spot-elevation
+    display_name: Custom Spot Elevation
+    type: PushButton
+    category: annotation
+    risk: Medium
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Place a spot elevation in an elevation or a section with a label suggested from the clicked element. A new label is added to the family of the spot symbol once, and a type of spot elevations is copied when none shows it yet.
+    source_path: {{ button_path }}
+```

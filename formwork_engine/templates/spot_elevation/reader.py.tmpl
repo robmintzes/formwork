@@ -1,0 +1,168 @@
+# -*- coding: utf-8 -*-
+"""Custom Spot Elevation: what was clicked, and what the project has to show it with. Nothing here writes."""
+from __future__ import absolute_import, division, print_function
+import clr
+
+from pyrevit import DB
+from System import Enum
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+from {{ package }}.words import natural
+import {{ ns }}_spot_words as words
+
+__author__ = {{ author_literal }}
+
+VIEW_ONLY = ":-9999:"           # in the name of a reference: a line of a family that only a view shows. Revit can't measure on it
+MOST_TRIED = 12                  # faces and edges near the click
+NEXT_TO = 0.01                   # feet: as near as that is as good as another
+HIGHER = 0.5 / 12                # feet: what lies further above or below than that is another thing, however near it is on paper
+OWN_LEVEL = ("INSTANCE_REFERENCE_LEVEL_PARAM", "WALL_BASE_CONSTRAINT", "FAMILY_BASE_LEVEL_PARAM", "INSTANCE_SCHEDULE_ONLY_LEVEL_PARAM", "FAMILY_LEVEL_PARAM", "LEVEL_PARAM")
+
+
+# -- types -------------------------------------------------------------------------------------------------
+
+def name_of(kind):
+    """IronPython doesn't find the name of a type by itself."""
+    return DB.Element.Name.GetValue(kind) or u""
+
+
+def types_of(doc):
+    """The project's types of spot elevations, by name."""
+    found = [kind for kind in DB.FilteredElementCollector(doc).OfClass(DB.SpotDimensionType) if kind.StyleType == DB.DimensionStyleType.SpotElevation]
+    return sorted(found, key=lambda kind: natural(name_of(kind)))
+
+
+def symbol_id_of(kind):
+    parameter = kind.get_Parameter(DB.BuiltInParameter.SPOT_ELEV_SYMBOL)
+    return parameter.AsElementId() if parameter is not None else DB.ElementId.InvalidElementId
+
+
+def symbol_of(doc, kind):
+    """The type of the symbol's family that a type of spot elevations shows, or None."""
+    return doc.GetElement(symbol_id_of(kind))
+
+
+def kinds_of(doc, family):
+    """{name: id of the type} of a symbol's family."""
+    return dict((name_of(doc.GetElement(key)), key) for key in family.GetFamilySymbolIds())
+
+
+def has_arrowhead(kind):
+    """Whether a type has an arrowhead that a copy could be without."""
+    parameter = kind.get_Parameter(DB.BuiltInParameter.SPOT_ELEV_LEADER_ARROWHEAD)
+    return parameter is not None and not parameter.IsReadOnly and parameter.AsElementId() != DB.ElementId.InvalidElementId
+
+
+# -- what was clicked --------------------------------------------------------------------------------------------
+
+def can_be_measured(element):
+    return element is not None and element.Category is not None and element.Category.CategoryType == DB.CategoryType.Model
+
+
+def _category(category):
+    """Revit's own name of a category, such as "OST_Ceilings", or "" for one of the user's."""
+    if category is None:
+        return u""
+    kinds, number = clr.GetClrType(DB.BuiltInCategory), eid_int(category.Id)
+    member = Enum.ToObject(kinds, number)
+    return u"{}".format(member) if Enum.IsDefined(kinds, member) else u""
+
+
+def clicked(doc, element):
+    """{"family", "type", "category": Revit's own name, "words": what to call it, such as "Ceilings: GWB on Metal Stud"}"""
+    kind = doc.GetElement(element.GetTypeId())
+    family, name = (kind.FamilyName or u"", name_of(kind)) if kind is not None else (u"", u"")
+    own = family if isinstance(kind, DB.FamilySymbol) else name
+    return {"family": family, "type": name, "category": _category(element.Category), "words": u": ".join([each for each in (element.Category.Name, own) if each])}
+
+
+def levels_of(doc):
+    """The project's levels, from below."""
+    return sorted(DB.FilteredElementCollector(doc).OfClass(DB.Level), key=lambda level: level.ProjectElevation)
+
+
+def level_of(element):
+    """The id of the level that an element belongs to, or None."""
+    own = getattr(element, "LevelId", None)
+    if own is not None and own != DB.ElementId.InvalidElementId:
+        return own
+    for name in OWN_LEVEL:
+        parameter = element.get_Parameter(getattr(DB.BuiltInParameter, name))
+        if parameter is not None and parameter.StorageType == DB.StorageType.ElementId and parameter.AsElementId() != DB.ElementId.InvalidElementId:
+            return parameter.AsElementId()
+    return None
+
+
+# -- what Revit can measure on -------------------------------------------------------------------------------------------
+
+def _path(stable):
+    """The name of a reference without its last part, which says whether it is a face, an edge or an edge's end."""
+    return stable.rpartition(":")[0]
+
+
+def _pieces(geometry, frame):
+    """[(face or edge, what brings it to its place in the model)], also of what is in families."""
+    found = []
+    for each in geometry or []:
+        if isinstance(each, DB.Solid):
+            found += [(face, frame) for face in each.Faces] + [(edge, frame) for edge in each.Edges]
+        elif isinstance(each, DB.GeometryInstance):
+            found += _pieces(each.GetSymbolGeometry(), frame.Multiply(each.Transform))
+    return found
+
+
+def _nearest(piece, point):
+    """The point of a face or an edge that is nearest to another one, or None."""
+    if isinstance(piece, DB.Face):
+        met = piece.Project(point)
+        return met.XYZPoint if met is not None else None
+    curve = piece.AsCurve()
+    met = curve.Project(point)
+    if met is not None and curve.IsInside(met.Parameter):
+        return met.XYZPoint
+    return min([curve.GetEndPoint(0), curve.GetEndPoint(1)], key=lambda end: end.DistanceTo(point))
+
+
+def places(doc, view, picked):
+    """[(the name of a reference, its point)] that Revit may be able to measure, the best first: what was clicked, and then the faces and edges near the click. Revit's own reference can be one that it can't measure on, though there is a
+    good one in the same place."""
+    stable, point = picked.ConvertToStableRepresentation(doc), picked.GlobalPoint
+    found, near = [(stable, point)] if VIEW_ONLY not in stable else [], []
+    radius = max(view.Scale / 192.0, 1.0 / 12)          # feet: a sixteenth of an inch on paper, but at least an inch
+    element = doc.GetElement(picked.ElementId)
+    for of_view in (False, True):
+        options = DB.Options()
+        options.ComputeReferences = True
+        if of_view:
+            options.View = view
+        else:
+            options.DetailLevel = view.DetailLevel          # some families only have a shape in fine views
+        try:
+            pieces = _pieces(element.get_Geometry(options), DB.Transform.Identity)
+        except Exception as error:
+            log(u"Custom Spot Elevation: no geometry: {}", error)
+            continue
+        for piece, frame in pieces:
+            try:
+                name = piece.Reference.ConvertToStableRepresentation(doc) if piece.Reference is not None else VIEW_ONLY
+                there = _nearest(piece, frame.Inverse.OfPoint(point)) if VIEW_ONLY not in name else None
+            except Exception as error:
+                log(u"Custom Spot Elevation: a face or an edge can't be looked at: {}", error)
+                continue
+            if there is None or name in [each[1] for each in near]:
+                continue
+            there = frame.OfPoint(there)
+            far = there.DistanceTo(point)
+            if far <= radius and abs(there.Z - point.Z) <= HIGHER:
+                near.append(((int(far / NEXT_TO), _path(name) != _path(stable), far), name, there))
+    return found + [(name, there) for _, name, there in sorted(near, key=lambda each: (each[0], each[1]))[:MOST_TRIED] if name != stable]
+
+
+# -- lengths ------------------------------------------------------------------------------------------------------------------
+
+def length(doc, feet, kind):
+    """As a type of spot elevations writes it: as the project does, or in a way of its own."""
+    options, own = DB.FormatValueOptions(), kind.GetUnitsFormatOptions()
+    if own is not None:
+        options.SetFormatOptions(own)
+    return DB.UnitFormatUtils.Format(doc.GetUnits(), DB.SpecTypeId.Length, feet, False, options)
