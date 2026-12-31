@@ -13,7 +13,7 @@ from Autodesk.Revit.Exceptions import InvalidOperationException, OperationCancel
 from Autodesk.Revit.UI.Selection import ObjectType
 from {{ package }} import remembered
 from {{ package }}.bridge import expose
-from {{ package }}.changes import Refused, Unsure, in_transaction, refused, taken_back
+from {{ package }}.changes import Refused, Unsure, edited_by_another, in_transaction, refused, taken_back
 from {{ package }}.compat import eid, eid_int
 from {{ package }}.host import WebToolWindow, WebView2HostError
 from {{ package }}.log import log
@@ -30,12 +30,18 @@ STORE = "custom-spot-elevation"
 HERE = os.path.dirname(os.path.abspath(__file__))
 MEASURE, LABEL = "Click a face or an edge to measure", "Click where the label goes. It stays level with the point"
 PICK_NOWHERE = "Nothing can be picked in this view. Open an elevation or a section."
+SOMEBODYS = u"Somebody else is editing this view, and Revit has to give it a work plane for the second click. Ask them to synchronize, or set a work plane that faces you."
 
 
 # -- picking ---------------------------------------------------------------------------------------------
 
+def _faces_us(view):
+    """Whether the view has a work plane that a point can be picked on: not one that is seen from its edge."""
+    return view.SketchPlane is not None and abs(view.SketchPlane.GetPlane().Normal.DotProduct(view.ViewDirection)) > 0.01
+
+
 def pick(uidoc, view):
-    """(what was clicked, where the label goes), or None when the user doesn't want to. Revit only gives a point on a work plane, which most sections have none of. So the view gets one while the user clicks, and is as it was again
+    """(what was clicked, where the label goes), or None when the user doesn't want to. Revit only gives a point on a work plane, which most sections have none of, or one that is seen from its edge. So the view gets one while the user clicks, and is as it was again
     afterwards. Raises Refused for what can't be measured."""
     doc = uidoc.Document
     try:
@@ -46,12 +52,16 @@ def pick(uidoc, view):
                 raise Refused(u"Click something that is built in this project, such as a floor, a counter or a ceiling. Revit's add-ins can't measure in a linked model.")
 
             def place():
-                if view.SketchPlane is None:
+                if not _faces_us(view):
                     plane = DB.Plane.CreateByNormalAndOrigin(view.ViewDirection, clicked.GlobalPoint)
                     in_transaction(doc, TITLE, lambda: setattr(view, "SketchPlane", DB.SketchPlane.Create(doc, plane)), [])
                 guide.step(2, LABEL, hint="Esc to cancel")
                 return uidoc.Selection.PickPoint(LABEL)
-            return clicked, place() if view.SketchPlane is not None else taken_back(doc, TITLE, place)
+            if _faces_us(view):
+                return clicked, place()
+            if edited_by_another(doc, view):
+                raise Refused(SOMEBODYS)
+            return clicked, taken_back(doc, TITLE, place)
     except OperationCanceledException:
         return None
 
@@ -174,7 +184,7 @@ class SpotWindow(WebToolWindow):
             return {"symbol": False}
         why = words.why_no_name(label)
         if not why and not self._symbol(family).get(shown_by, (u"", False))[1]:
-            why = u"{} isn't in the symbol {}, and this symbol takes no new labels. Choose one that it has, or another type under More.".format(label, family.Name)
+            why = u"{} isn't in the symbol {}, which takes no new labels. Choose another label, or another type under More.".format(label, family.Name)
         return {"problem": why} if why else {"new": family.Name}
 
     @expose
@@ -209,8 +219,9 @@ class SpotWindow(WebToolWindow):
 def why_not_here(doc):
     if doc is None or doc.IsFamilyDocument or doc.IsReadOnly:
         return "Open a project that can be changed first."
-    if doc.ActiveView.ViewType not in (DB.ViewType.Elevation, DB.ViewType.Section) or doc.ActiveView.IsTemplate:
-        return "Open an elevation or a section first."
+    view = doc.ActiveView
+    if view.ViewType not in (DB.ViewType.Elevation, DB.ViewType.Section, DB.ViewType.Detail) or view.IsTemplate or abs(view.ViewDirection.Z) > 1e-6:         # a detail can be a callout of a plan, too
+        return "Open an elevation, a section or a callout of one first."
     return "" if reader.types_of(doc) else "This project has no types of spot elevations. Load one from another project, then try again."
 
 

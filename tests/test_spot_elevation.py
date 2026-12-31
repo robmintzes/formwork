@@ -151,6 +151,9 @@ class WindowTests(SpotCase):
             self.assertAlmostEqual(spot.LeaderEndPosition.Z, 3.001)
             self.assertAlmostEqual(spot.LeaderShoulderPosition.X, x + side * 1.5, msg="three eighths of an inch at 1/4 inch to the foot")
             self.assertEqual((spot.LeaderHasShoulder, (spot.TextPosition.X - x) * side > 0, spot.is_reset), (True, True, True), "with the number under the label")
+        for x, wanted in ((5.2, 6.5), (4.9, 3.5), (5.0, 6.5)):
+            self.window(head=XYZ(x, 0, 8)).execute(self.plain, self.level_1, "bar")
+            self.assertAlmostEqual(self.spots()[-1].LeaderEndPosition.X, wanted, msg="right above the point there is no room for a leader")
         self.doc.moves_text = False
         self.assertEqual(self.window().execute(self.plain, self.level_1)["made"], "3'-0\"", "some types say where the number is")
 
@@ -180,7 +183,7 @@ class WindowTests(SpotCase):
         self.doc.symbol.has_switches, self.doc.symbol.has_extras = False, True
         for word in ("ledge", "shelf"):
             found = self.window().preview(self.target, self.level_1, word)
-            self.assertEqual(found["problem"], word.upper() + " isn't in the symbol Level Target, and this symbol takes no new labels. Choose one that it has, or another type under More.")
+            self.assertEqual(found["problem"], word.upper() + " isn't in the symbol Level Target, which takes no new labels. Choose another label, or another type under More.")
 
     def switched(self, *texts):
         """More texts in the symbol that a Yes/No parameter of the type shows, in all types."""
@@ -249,6 +252,9 @@ class WindowTests(SpotCase):
         refused("Offset", "has something else with the name Offset already")
         self.doc.IsWorkshared, self.doc.borrowed = True, [self.doc.symbol.symbols[1]]
         refused("Ledge", "^Somebody else is editing the symbol Level Target")
+        self.doc.borrowed, self.doc.outdated = [], [self.doc.symbol.Id]
+        refused("Ledge", "^Somebody else has changed the symbol Level Target. Reload the latest")
+        self.doc.outdated = []
         self.doc.IsWorkshared, self.doc.symbol.IsEditable = False, False
         refused("Ledge", "^Revit doesn't open the symbol Level Target: The family is not editable")
         self.doc.symbol.IsEditable, self.doc.symbol.has_switches = True, False
@@ -275,6 +281,13 @@ class WindowTests(SpotCase):
             self.doc.stubborn = (name,)
             self.assertEqual(self.window().execute(self.target, self.level_1, "counter", "T.O.")["why"], "Revit doesn't give a copy of the type Target this symbol without an arrowhead. Choose another type.")
             self.assertEqual((self.spots(), len(self.kinds())), ([], 4))
+
+    def test_an_arrowhead_that_nobody_can_take_off(self) -> None:
+        for kind in self.doc.kinds:
+            kind.get_Parameter(PARAMETERS.SPOT_ELEV_LEADER_ARROWHEAD).IsReadOnly = True
+        for _ in range(2):
+            self.assertEqual(self.window().execute(self.target, self.level_1, "counter", "T.O.")["made"], "T.O. COUNTER")
+        self.assertEqual(len(self.kinds()), 5, "it is used again")
 
     def test_a_spot_without_a_label(self) -> None:
         window = self.window()
@@ -316,7 +329,11 @@ class WindowTests(SpotCase):
             SpotDimensionType(self.doc, name, symbol).Parameters.append(parameter)
         self.window().execute(self.target, self.level_1, "SOFFIT")
         self.assertEqual(self.spots()[0].kind._name, "SOFFIT - Target")
-        SpotDimensionType(self.doc, "Like it", symbol).Parameters.append(Parameter("HOW_MANY", 5, "Integer", True))          # nobody chose that
+        like = SpotDimensionType(self.doc, "Like it", symbol)
+        like.Parameters.append(Parameter("HOW_MANY", 5, "Integer", True))          # nobody chose that
+        like.Parameters.append(Parameter("COMMENTS", "", "String"))
+        self.doc.kinds[0].Parameters.append(Parameter("COMMENTS", None, "String"))
+        like.get_Parameter(PARAMETERS.TEXT_SIZE).value += 1e-12
         del self.doc.elements[self.spots()[0].kind.Id.Value]
         self.window().execute(self.target, self.level_1, "SOFFIT")
         self.assertEqual(self.spots()[-1].kind._name, "Like it")
@@ -381,6 +398,13 @@ class MeasuringTests(SpotCase):
         self.window(click(self.doc.counter, "counter:SURFACE", 5, 3)).execute(self.plain, self.level_1)
         self.assertEqual(self.spots()[0].stable, "counter:1:LINEAR")
         self.assertEqual(self.doc.tried[:2], ["counter:SURFACE", "counter:1:LINEAR"])
+
+    def test_what_only_a_fine_view_shows(self) -> None:
+        self.doc.stool.fine = [revit_spots.Solid([revit_spots.Face("fine:SURFACE", XYZ(8.5, 0, 2.01), 1)])]
+        clicked = click(self.doc.stool, "stool:-9999:LINEAR", 8.5, 2)
+        self.assertRegex(self.refused(clicked), "^Revit can't measure there")
+        self.doc.view.DetailLevel = "Fine"
+        self.assertEqual([name for name, _ in self.script.reader.places(self.doc, self.doc.view, clicked)], ["fine:SURFACE"])
 
     def test_a_place_that_revit_cant_even_name(self) -> None:
         real = revit_spots.Reference.ParseFromStableRepresentation
@@ -497,10 +521,24 @@ class CommandTests(SpotCase):
         self.assertEqual(self.alerts, ["Revit doesn't tell enough about what you clicked: The reference is not valid."])
 
     def test_a_work_plane_that_is_there_stays(self) -> None:
-        self.doc.view.SketchPlane = plane = object()
+        self.doc.view.SketchPlane = plane = revit_spots.work_plane(XYZ(0, 1, 0))
         self.clicks(click(self.doc.counter, "counter:SURFACE", 5, 3), HEAD)
         self.assertIs(self.doc.view.SketchPlane, plane)
         self.assertEqual((self.alerts, len(self.doc.events)), ([], 3), "only the try before the window")
+
+    def test_a_work_plane_that_is_seen_from_its_edge(self) -> None:
+        self.doc.view.SketchPlane = level = revit_spots.work_plane(XYZ(0, 0, 1))
+        self.clicks(click(self.doc.counter, "counter:SURFACE", 5, 3), HEAD)
+        self.assertEqual((len(self.script.windows), self.alerts), (1, []))
+        self.assertIs(self.doc.view.SketchPlane, level, "it is as it was")
+
+    def test_a_view_that_somebody_else_is_editing(self) -> None:
+        self.doc.IsWorkshared, self.doc.borrowed = True, [self.doc.view.Id]
+        self.clicks(click(self.doc.counter, "counter:SURFACE", 5, 3), HEAD)
+        self.assertRegex(self.alerts[0], "^Somebody else is editing this view")
+        self.doc.view.SketchPlane = revit_spots.work_plane(XYZ(0, 1, 0))
+        self.clicks(click(self.doc.counter, "counter:SURFACE", 5, 3), HEAD)
+        self.assertEqual(len(self.script.windows), 1)
 
     def test_esc(self) -> None:
         for clicks in ((Canceled(),), (click(self.doc.counter, "counter:SURFACE", 5, 3), Canceled())):
@@ -523,13 +561,18 @@ class CommandTests(SpotCase):
         self.doc.ActiveView = View(self.doc, "Elevations", "Elevation")
         self.doc.ActiveView.IsTemplate = True
         self.script.main()
+        self.doc.ActiveView = View(self.doc, "Callout of a plan", "Detail")
+        self.doc.ActiveView.ViewDirection = XYZ(0, 0, 1)
+        self.script.main()
+        self.doc.ActiveView = View(self.doc, "Callout of an elevation", "Detail")
+        self.assertEqual(self.script.why_not_here(self.doc), "")
         self.doc.ActiveView = self.doc.view
         for kind in self.doc.kinds:
             del self.doc.elements[kind.Id.Value]
         self.script.main()
         self.doc.IsReadOnly = True
         self.script.main()
-        self.assertEqual([text.split(".")[0] for text in self.alerts], ["Open an elevation or a section first"] * 2 + ["This project has no types of spot elevations", "Open a project that can be changed first"])
+        self.assertEqual([text.split(".")[0] for text in self.alerts], ["Open an elevation, a section or a callout of one first"] * 3 + ["This project has no types of spot elevations", "Open a project that can be changed first"])
 
     def test_words_of_the_firm_that_cant_be_read(self) -> None:
         broken = Path(self.script.remembered.FOLDER).parent

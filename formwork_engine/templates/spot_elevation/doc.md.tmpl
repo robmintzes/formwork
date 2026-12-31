@@ -6,7 +6,7 @@ Places a spot elevation with a label in an elevation or a section, such as T.O. 
 
 ## Use it
 
-1. Open an elevation or a section, then click the button.
+1. Open an elevation, a section or a callout of one, then click the button.
 2. Click a face or an edge to measure, and then where the label goes. The label stays level with the point, so the second click only says how far along it is.
 3. Choose a label, or search for one. You can also type one that isn't there. **Before it** puts T.O. or B.O. in front.
 4. Press **Place it**, or Enter. The window closes.
@@ -19,6 +19,7 @@ Places a spot elevation with a label in an elevation or a section, such as T.O. 
   changes a type that is there.
 - **More** has the type of spot elevation that gives yours its look, which is remembered, and the level that the number is measured from. The level is the one that the element belongs to, or else the next one below. Some types measure from the
   project's base point or the survey point instead. Then there is no level to choose.
+- **When Revit can't measure on what you clicked,** the tool takes the nearest face or edge, at most half an inch higher or lower. The window shows the number, so look at it.
 - **What can't be measured:** things in linked models, and lines that a family only draws in this view. Revit's own Spot Elevation can't measure those lines either. Click something that is built in 3D.
 - **Undo** takes the spot elevation back. A label that was added to the symbol is a step of its own, before that. It stays when Revit doesn't make the spot elevation, and the tool says so.
 
@@ -67,7 +68,9 @@ spot elevation, and `script.py` has the two clicks and the window's calls. While
 **Live check before production,** in a copy of a project:
 
 - A counter in a family, a ceiling, a floor, a wall, a stool with 3D geometry and one that is only drawn in the view. An edge and a face of each. An elevation, a section, a callout of one.
-- The label left and right of the point, and clicked far above and below it. Is it level each time, with the number under it, and never upside down?
+- A detail callout of an elevation. A view that is turned, at 1/8" and at 1/2" to the foot, coarse and fine. A view whose work plane is a level, and one that somebody else is editing.
+- Something in a family that is nested, mirrored or curved, and something thin, such as a countertop.
+- The label left and right of the point, right above it, and clicked far above and below it. Is it level each time, with the number under it, and never upside down?
 - A label that is there, one that is new, and the same one again: one new text in the family, one new type, and no other type changed. Spot elevations that were there look the same afterwards, also when somebody has changed a value of the
   symbol's types in the project before. The same with a shared family nested in the symbol.
 - How long does it take to open the window, and to read the symbol?

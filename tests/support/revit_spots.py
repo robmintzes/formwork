@@ -117,7 +117,7 @@ class Frame(Transform):
 
 
 class Options(object):
-    ComputeReferences, View = False, None
+    ComputeReferences, View, DetailLevel = False, None, "Medium"
 
 
 class Kind(Element):
@@ -138,14 +138,15 @@ class Thing(Element):
     def __init__(self, doc, category, kind, geometry=(), drawn=(), level=None):
         Element.__init__(self, doc, kind._name)
         self.Category = plain(Name=category, Id=ElementId(CATEGORIES.get("OST_" + category, 77)), CategoryType="Model")
+        self.fine = []                      # what only a fine view shows
         self.kind, self.geometry, self.drawn, self.LevelId, self.settings = kind, list(geometry), list(drawn), level.Id if level is not None else NONE, {}
 
     def GetTypeId(self):
         return self.kind.Id
 
     def get_Geometry(self, options):
-        assert options.ComputeReferences
-        return self.geometry + (self.drawn if options.View is not None else [])
+        assert options.ComputeReferences and (options.View is None or options.DetailLevel == "Medium"), "Revit takes one or the other."
+        return self.geometry + (self.drawn if options.View is not None else []) + (self.fine if options.DetailLevel == "Fine" else [])
 
     def get_Parameter(self, which):
         return self.settings.get(which)
@@ -162,7 +163,7 @@ class Level(Element):
 
 
 class View(Element):
-    IsTemplate, SketchPlane, Scale = False, None, 48
+    IsTemplate, SketchPlane, Scale, DetailLevel = False, None, 48, "Medium"
 
     def __init__(self, doc, name, kind="Elevation"):
         Element.__init__(self, doc, name)
@@ -427,8 +428,14 @@ class Selection(object):
         return self._next(prompt)
 
     def PickPoint(self, prompt):
-        assert self.doc.ActiveView.SketchPlane is not None
+        plane = self.doc.ActiveView.SketchPlane
+        if plane is None or abs(plane.GetPlane().Normal.DotProduct(self.doc.ActiveView.ViewDirection)) < 0.01:
+            raise Refusal("No work plane set in current view.")
         return self._next(prompt)
+
+
+def work_plane(normal):
+    return plain(GetPlane=staticmethod(lambda: plain(Normal=normal)))
 
 
 def modules(doc, alerts=None):
@@ -439,12 +446,14 @@ def modules(doc, alerts=None):
         setattr(db, kind.__name__, kind)
     db.Transform, db.TransactionGroup = plain(Identity=Frame()), revit_curves.revit_families.TransactionGroup
     db.BuiltInParameter, db.StorageType = PARAMETERS, plain(Integer="Integer", Double="Double", String="String", ElementId="ElementId")
-    db.CategoryType, db.DimensionStyleType, db.ViewType = plain(Model="Model"), plain(SpotElevation="SpotElevation"), plain(Elevation="Elevation", Section="Section")
+    db.CategoryType, db.DimensionStyleType, db.ViewType = plain(Model="Model"), plain(SpotElevation="SpotElevation"), plain(Elevation="Elevation", Section="Section", Detail="Detail")
     db.ElementTypeGroup, db.IFamilyLoadOptions = plain(SpotElevationType="SpotElevationType"), object
     db.GroupTypeId, db.SpecTypeId = plain(Visibility="visibility"), plain(Length="length", Boolean=plain(YesNo="yesno"))
     db.ElementTransformUtils = plain(CopyElement=staticmethod(_copy_text))
     db.Plane = plain(CreateByNormalAndOrigin=staticmethod(lambda normal, origin: plain(Normal=normal, Origin=origin)))
-    db.SketchPlane = plain(Create=staticmethod(lambda doc, plane: plain(plane=plane)))
+    db.SketchPlane = plain(Create=staticmethod(lambda doc, plane: work_plane(plane.Normal)))
+    db.WorksharingUtils.GetModelUpdatesStatus = staticmethod(lambda doc, key: "UpdatedInCentral" if key in doc.outdated else "CurrentWithCentral")
+    db.ModelUpdatesStatus = plain(UpdatedInCentral="UpdatedInCentral", DeletedInCentral="DeletedInCentral")
 
     class FormatValueOptions(object):
         own = None
@@ -475,7 +484,7 @@ def project():
     """An elevation of a counter in a family, a ceiling, and a stool that is only drawn there; three levels; a symbol with three labels; and four types of spot elevations: with an arrowhead, without one, one that measures from the
     project's base, and one without a symbol."""
     doc = revit_curves.Document("Harbor Library")
-    doc.stubborn, doc.no_levels, doc.refuses_family = (), [], ""
+    doc.stubborn, doc.no_levels, doc.refuses_family, doc.outdated = (), [], "", []
     doc.IsReadOnly, doc.tried, doc.unmeasurable, doc.heights, doc.loads_nothing, doc.text_side, doc.moves_text = False, [], set(), {}, False, 0.5, True
     doc.ActiveView = doc.view = View(doc, "East")
     doc.levels = [Level(doc, name, height) for name, height in (("Level 2", 14.0), ("Level 1", 0.0), ("Basement", -10.0))]

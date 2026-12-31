@@ -29,8 +29,10 @@ class NoLevel(Refused):
 # -- one spot ------------------------------------------------------------------------------------------------
 
 def level_with(view, head, point):
-    """The place of the label, at the height of the point. A click says how far along it is."""
-    return head + view.UpDirection * (HAIR - (head - point).DotProduct(view.UpDirection))
+    """The place of the label, at the height of the point. A click says how far along it is, but at least a shoulder's length: right above the point, there would be no room for a leader."""
+    along, least = (head - point).DotProduct(view.RightDirection), view.Scale * SHOULDER
+    aside = 0 if abs(along) >= least else (least if along >= 0 else -least) - along
+    return head + view.UpDirection * (HAIR - (head - point).DotProduct(view.UpDirection)) + view.RightDirection * aside
 
 
 def _shoulder(view, head, point):
@@ -115,11 +117,15 @@ def _look(kind):
     for parameter in kind.Parameters:
         if eid_int(parameter.Id) in left_out or parameter.IsReadOnly:
             continue
-        for storage, read in ((kinds.Integer, "AsInteger"), (kinds.Double, "AsDouble"), (kinds.String, "AsString")):
-            if parameter.StorageType == storage:
-                values.append((eid_int(parameter.Id), getattr(parameter, read)()))
-        if parameter.StorageType == kinds.ElementId:
-            values.append((eid_int(parameter.Id), eid_int(parameter.AsElementId())))
+        key, storage = eid_int(parameter.Id), parameter.StorageType
+        if storage == kinds.Integer:
+            values.append((key, parameter.AsInteger()))
+        elif storage == kinds.Double:
+            values.append((key, round(parameter.AsDouble(), 9)))
+        elif storage == kinds.String:
+            values.append((key, parameter.AsString() or u""))           # one that was emptied is as good as one that was never filled in
+        elif storage == kinds.ElementId:
+            values.append((key, eid_int(parameter.AsElementId())))
     formats = []
     for options in (kind.GetUnitsFormatOptions(), kind.GetAlternateUnitsFormatOptions()):
         formats.append(None if options is None else "default" if options.UseDefault else (

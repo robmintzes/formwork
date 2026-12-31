@@ -48,8 +48,9 @@ def kinds_of(doc, family):
 
 
 def has_arrowhead(kind):
+    """Whether a type has an arrowhead that a copy could be without."""
     parameter = kind.get_Parameter(DB.BuiltInParameter.SPOT_ELEV_LEADER_ARROWHEAD)
-    return parameter is not None and parameter.AsElementId() != DB.ElementId.InvalidElementId
+    return parameter is not None and not parameter.IsReadOnly and parameter.AsElementId() != DB.ElementId.InvalidElementId
 
 
 # -- what was clicked --------------------------------------------------------------------------------------------
@@ -134,6 +135,8 @@ def places(doc, view, picked):
         options.ComputeReferences = True
         if of_view:
             options.View = view
+        else:
+            options.DetailLevel = view.DetailLevel          # some families only have a shape in fine views
         try:
             pieces = _pieces(element.get_Geometry(options), DB.Transform.Identity)
         except Exception as error:

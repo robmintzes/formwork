@@ -420,7 +420,7 @@ assert.equal(rows()[rows().length - 1], "More fit. Type more letters.");
         self.run_page(r'''
 await open();
 tap(prefix("")); await serve();
-assert.equal(problem(), "COUNTER isn't in the symbol Level Target, and this symbol takes no new labels. Choose one that it has, or another type under More.");
+assert.equal(problem(), "COUNTER isn't in the symbol Level Target, which takes no new labels. Choose another label, or another type under More.");
 assert.ok(danger() && locked(run())); assert.equal(newLine(), "", "nothing about adding it");
 assert.equal(spoken[spoken.length - 1], problem());
 tap(run()); nothingWaits("execute"); assert.equal(focus(), "chip COUNTER");

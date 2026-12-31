@@ -96,6 +96,8 @@ def _in_use(doc, family):
         for key in [family.Id] + list(family.GetFamilySymbolIds()):
             if DB.WorksharingUtils.GetCheckoutStatus(doc, key) == DB.CheckoutStatus.OwnedByOtherUser:
                 return u"Somebody else is editing the symbol {}. When they have synchronized, reload the latest and try again.".format(family.Name)
+            if DB.WorksharingUtils.GetModelUpdatesStatus(doc, key) in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral):
+                return u"Somebody else has changed the symbol {}. Reload the latest, and try again.".format(family.Name)
     return u""
 
 
