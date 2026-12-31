@@ -963,40 +963,61 @@ def run(**more):
     return data, plan, begun, window
 data, plan, begun, window = run()
 first = window.heard[-1][1]
-again = run(sheets=["11", "12"], delete_singles=True, template=u"{number} {Gr" + unichr(246) + u"sse}")
+again = run(sheets=["11", "12"], only_combined=True, template=u"{number} {Gr" + unichr(246) + u"sse}")
 known = [script.is_running(*script.this_process()), script.is_running(script.this_process()[0], "1"), script.is_running(999999, "1")]
-# A file that another program has open
+files = script.files
+def says(path):
+    with io.open(path, "r", encoding="utf-8") as stream:
+        return stream.read().split("\n")[0]
+def write(path, words):
+    with io.open(path, "w", encoding="utf-8") as stream:
+        stream.write(words)
 target = plan["rows"][0]["files"]["dwg"]["path"]
-def held(share):
+# What .NET says of files that are there, that aren't, and that nobody can tell about
+def told(path):
+    try:
+        return files.version_of(path)
+    except Exception as error:
+        return files.first_line(error)
+listed = files.listing(os.path.dirname(target))
+looks = [listed[os.path.basename(target).lower()] == (files.version_of(target), os.path.basename(target)), told(target + "x"), told(os.path.dirname(target)), told(u"Q:\\nowhere\\a.pdf") != None,
+         files.put_away(u"Q:\\nowhere\\.fw-123456") != "", files.put_away(os.path.join(case["out"], ".fw-123456")), files.listing(case["out"])["dwg"]]
+# Three files that belong together: one from before, one that is new, and one that another program has open, or that has changed
+def together(share, change=None):
     folder = os.path.dirname(target)
-    working, places = script.files.working_folder(folder), [os.path.join(folder, "logo.png"), os.path.join(folder, "new.png"), target]
+    working, places = files.working_folder(folder), [os.path.join(folder, "logo.png"), os.path.join(folder, "new.png"), target]
     pairs = [(os.path.join(working, name), place) for name, place in zip(("one", "two", "three"), places)]
     for new, _ in pairs:
-        with io.open(new, "w", encoding="utf-8") as stream:
-            stream.write(u"new")
-    lock = System.IO.File.Open(target, System.IO.FileMode.Open, System.IO.FileAccess.Read, share)
+        write(new, u"new")
+    approved, journal = dict((place.lower(), files.version_of(place)) for place in places if os.path.exists(place)), []
+    if change:
+        write(change, u"changed")
+    lock = System.IO.File.Open(target, System.IO.FileMode.Open, System.IO.FileAccess.Read, share) if share is not None else None
+    kept = files.new_folder(case["out"], u"Before " + kitchen)
     try:
-        script.files.put(pairs, [place.lower() for place in places])
-        said = ""
-    except script.files.NotWritten as error:
-        said = u"{}".format(error)
+        away, said = files.put(pairs, approved, lambda: kept, journal.extend), ""
+    except files.NotWritten as error:
+        away, said = error.away, u"{}".format(error)
     finally:
-        lock.Close()
-    with io.open(places[0], "r", encoding="utf-8") as stream:
-        logo = stream.read()
-    return said, logo, os.path.exists(places[1]), script.files.put_away(working), os.path.exists(working)
-script.files.WAITS = (0.01,)
-locked = held(System.IO.FileShare.Read)
+        if lock is not None:
+            lock.Close()
+    left = [says(place) if os.path.exists(place) else None for place in places]
+    return [said, left, files.put_away(working), os.path.exists(working), sorted(os.listdir(kept)), len(away), [each[3] is not None for each in journal]]
+files.WAITS = (0.01,)
+locked, changed, done = together(System.IO.FileShare.Read), together(None, target), None
+write(target, u"AC1032 " + kitchen)
+done = together(None)
 # As when Revit froze: a note of a process that is gone, while a file was on its way
 gone = script.records.Records((999999, "1"), window.key)
-working = script.files.working_folder(os.path.dirname(target))
-os.rename(target, os.path.join(working, "~before " + os.path.basename(target)))
-with io.open(os.path.join(working, "half.dwg"), "w", encoding="utf-8") as stream:
-    stream.write(u"half")
-gone.begin(sheet="11", number="A-1", name=kitchen, format="dwg", how="", path=target, working=[working], index=1, of=2, title=doc.Title, year="2026", reports=case["out"], cad=[{"name": kitchen, "view": "x", "linked": True}])
+working, kept = files.working_folder(os.path.dirname(target)), os.path.join(files.new_folder(case["out"], u"Replaced " + kitchen), os.path.basename(target))
+write(os.path.join(working, "half.dwg"), u"half")
+version = files.version_of(target)
+System.IO.File.Move(target, kept)
+gone.begin(sheet="11", number="A-1", name=kitchen, format="dwg", how="", path=target, working=[], index=1, of=2, title=doc.Title, year="2026", reports=case["out"], cad=[{"name": kitchen, "view": "x", "linked": True}])
+gone.add(working=[working], moves=[[target, kept, [4, 5], version]])
+gone.tell(replaced=os.path.dirname(kept))
 later = script.SheetExportWindow(doc, settings).init_data()
-with io.open(target, "r", encoding="utf-8") as stream:
-    restored = stream.read().split("\n")[0]
+restored = [os.path.exists(target), says(kept)]
 memory = window.outside.memory()
 script.writer.ENOUGH = 1e6
 low = window.outside.memory()
@@ -1009,7 +1030,7 @@ def there():
     return sorted(found)
 result = {"text": dumps({"title": data["title"], "problems": plan["problems"], "begun": begun, "result": first, "events": [name for name, _ in window.heard], "files": [each for name, each in window.heard if name == "export_file"],
                          "again": again[3].heard[-1][1], "folder": again[0]["folder"], "known": known, "unfinished": later["unfinished"], "restored": restored, "memory": memory, "low": low, "there": there(),
-                         "left": os.path.exists(working), "locked": locked, "ctypes": "ctypes" in sys.modules}).encode("unicode_escape")}
+                         "left": os.path.exists(working), "looks": looks, "locked": locked, "changed": changed, "done": done, "ctypes": "ctypes" in sys.modules}).encode("unicode_escape")}
 """
 
 # BIM Help, with names that aren't ASCII in the mail. Nothing is opened: only whether Windows could be asked.
@@ -2078,18 +2099,23 @@ class IronPythonWebHostTests(unittest.TestCase):
             (f"A-1 {kitchen}.pdf", "ok", ""), (f"A-1 {kitchen}.dwg", "ok", ""), ("A-2 Bath.pdf", "ok", ""), ("A-2 Bath.dwg", "ok", ""), ("A-3 Fails.pdf", "failed", f"The printer says {kitchen}."),
             ("A-3 Fails.dwg", "failed", f"The printer says {kitchen}."), ("Set incomplete.pdf", "ok", "Without A-3.")], details)
         self.assertEqual((found["result"]["status"], found["result"]["sentence"], found["events"][-1]), ("partly", "4 files exported, 2 failed. The combined PDF lacks A-3. It is named Set incomplete.pdf.", "export_finished"), details)
-        self.assertEqual((found["again"]["status"], len(found["again"]["deleted"])), ("done", 2), details)
+        self.assertEqual((found["again"]["status"], found["again"]["singles"], found["again"]["sentence"][:34]), ("done", {"inside": True, "folder": "", "why": ""}, "The combined PDF has all 2 sheets."), details)
         combined = Reader((out / "PDF" / "Set.pdf").read_bytes())
         self.assertEqual([combined.objects[combined.ref(page, "/Contents")].rpartition("% ")[2][:128] for page in combined.pages], ["".join(map(chr, range(128, 256)))] * 2, details)
         self.assertEqual(found["known"], [True, False, False], details)
-        self.assertEqual((found["restored"], found["left"], len(found["unfinished"])), ("AC1032 " + kitchen, False, 1), details)
-        self.assertEqual(found["locked"][0], f"A-1 {kitchen}.dwg is open in another program. Close it there, then export again.", details)
-        self.assertEqual((found["locked"][1:], found["ctypes"]), (["the same for all", False, "", False], False), details)
-        self.assertIn(f"CAD that may be on it: {kitchen}.", found["unfinished"][0]["more"], details)
+        self.assertEqual(found["looks"], [True, None, "There is a folder named DWG.", True, True, "", [None, "DWG"]], details)
+        self.assertEqual(found["locked"], [f"A-1 {kitchen}.dwg is open in another program. Close it there, then export again.", ["the same for all", None, f"AC1032 {kitchen}"], "", False, [], 0, [True, False, True]], details)
+        self.assertEqual(found["changed"], [f"A-1 {kitchen}.dwg has changed since the list was made, so it isn't replaced.", ["the same for all", None, "changed"], "", False, [], 0, []], details)
+        self.assertEqual(found["done"], ["", ["new", "new", "new"], "", False, [f"A-1 {kitchen}.dwg", "logo.png"], 2, [True, False, True]], details)
+        self.assertEqual((found["restored"], found["left"], len(found["unfinished"]), found["ctypes"]), ([False, "new"], False, 1, False), details)
+        before = f"{out}\\Replaced {kitchen}"
+        self.assertEqual(found["unfinished"][0]["more"], [
+            "It ended while files were taking their places.", f"Missing: A-1 {kitchen}.dwg.", f"In {before}, from before: A-1 {kitchen}.dwg. Put them back by hand if you need them.",
+            f"Files from before that it had replaced are in {before}.", f"CAD that may be on it: {kitchen}."], details)
         self.assertEqual(found["memory"], "", details)
         self.assertRegex(found["low"], r"^Only [0-9.]+ GB of memory are left, and Revit uses [0-9]+ GB\.", details)
-        self.assertEqual([name for name in found["there"] if not name.startswith("_Export Reports\\") and "stopped" not in name], [
-            "DWG", "DWG\\A-1 A₀.dwg", f"DWG\\A-1 {kitchen}.dwg", "DWG\\A-2 A₀.dwg", "DWG\\A-2 Bath.dwg", "DWG\\logo.png", "PDF", f"PDF\\A-1 {kitchen}.pdf", "PDF\\A-2 Bath.pdf", "PDF\\Set incomplete.pdf",
+        self.assertEqual([name for name in found["there"] if not name.startswith(("_Export Reports\\", "Before ", "Replaced ")) and "stopped" not in name], [
+            "DWG", "DWG\\A-1 A₀.dwg", "DWG\\A-2 A₀.dwg", "DWG\\A-2 Bath.dwg", "DWG\\logo.png", "DWG\\new.png", "PDF", f"PDF\\A-1 {kitchen}.pdf", "PDF\\A-2 Bath.pdf", "PDF\\Set incomplete.pdf",
             "PDF\\Set.pdf", "_Export Reports"], details)
 
     def test_sheet_export_on_netfx(self) -> None:

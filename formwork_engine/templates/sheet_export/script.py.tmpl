@@ -142,12 +142,12 @@ class SheetExportWindow(WebToolWindow):
     # -- the plan
 
     def _look_into(self, folder):
-        """(when, the names in a folder in small letters, whether it is there)"""
+        """(when, files.listing of a folder, whether it is there)"""
         known = self._listed.get(folder)
         if known is None or time.time() - known[0] > FRESH:
-            found, is_there = set(), os.path.isdir(folder)
+            found, is_there = {}, os.path.isdir(folder)
             try:
-                found = set(name.lower() for name in os.listdir(folder)) if is_there else found
+                found = files.listing(folder) if is_there else found
             except Exception as error:
                 log(u"Sheet Export: a folder can't be read: {}", error)
             known = self._listed[folder] = time.time(), found, is_there
@@ -175,10 +175,8 @@ class SheetExportWindow(WebToolWindow):
 
     @staticmethod
     def _what(made):
-        """What an export would do: (which sheets become which files, the paths of the files that it would replace, in small letters)"""
-        files = [each for row in made["rows"] for each in row["files"].values()] + ([made["combined"]] if made["combined"] else [])
-        rows = [(row["id"], row["number"], row["name"], sorted(each["path"] for each in row["files"].values())) for row in made["rows"]]
-        return rows, set(each["path"].lower() for each in files if each["replaces"])
+        """What an export would do: (which sheets become which files, {the path of a file that it may replace, in small letters: which version of it})"""
+        return [(row["id"], row["number"], row["name"], sorted(each["path"] for each in row["files"].values())) for row in made["rows"]], made["approved"]
 
     @expose
     def examples(self, sheet=""):
@@ -200,7 +198,7 @@ class SheetExportWindow(WebToolWindow):
             row["cautions"] = reader.cautions(self.froze.get(row["id"], []), row["raster"], choices["formats"])
         made["heavy"] = reader.heavy([(row["number"], self.project.known(row["id"])) for row in made["rows"] if not row["raster"]]) if "pdf" in choices["formats"] else ""
         there, self.changed, self.told = self._there() if self.changed else None, False, (choices, self._what(made))
-        del made["now"]
+        del made["now"], made["approved"]
         return dict(made, unlooked=len(self._unlooked()), there=there)
 
     def _unlooked(self):
@@ -221,15 +219,15 @@ class SheetExportWindow(WebToolWindow):
 
     @expose
     def execute(self, choices=None):
-        """Begin: {"started": how many files}. It only does what the last ``plan`` has said. Then the page hears "export_progress" with run.progress's answer, "export_file" for each file: {"id", "number", "format", "status": "ok", "failed" or
-        "skipped", "seconds", "note", "how": "vector", "raster" or "", "name", "path"}, with an empty id for the combined PDF, "export_note": {"text", "warns"}, and at last "export_finished" with
+        """Begin: {"started": how many files}. It only does what the last ``plan`` has said, and replaces no other file and no other version of one. Then the page hears "export_progress" with run.progress's answer, "export_file" for each file: {"id", "number", "format", "status": "ok", "failed" or
+        "skipped", "seconds", "note", "how": "vector", "raster" or "", "name", "path", "inside": whether only the combined PDF has it}, with an empty id for the combined PDF. A file can be heard of again, when it has got to another place. And "export_note": {"text", "warns"}, and at last "export_finished" with
         run.result's answer. {"started": 0, "plan"} when something is in the way now, or other than it was, and {"started": 0, "why"} when nothing can be written there."""
         self._at_home()
         choices, self._listed = names.choices_in(choices), {}
         made = self._plan(choices)
         what, replaced = self._what(made)
-        before, (said, known) = self.told or (None, ([], set()))
-        if not made["ready"] or choices != before or what != said or replaced - known:
+        before, (said, known) = self.told or (None, ([], {}))
+        if not made["ready"] or choices != before or what != said or any(known.get(path) != version for path, version in replaced.items()):
             return {"started": 0, "plan": self.plan(choices)}
         for folder in sorted(set([made["folders"]["reports"]] + [made["folders"][form] for form in choices["formats"]])):
             why = files.why_not(folder)
@@ -237,7 +235,7 @@ class SheetExportWindow(WebToolWindow):
                 return {"started": 0, "why": why}
         if self.key:
             remembered.write(STORE, names.with_kept(remembered.read(STORE), self.key, choices["folder"], choices["raster"], remembered.fits))
-        self.outside = writer.Outside(self.project, self.records, made, choices, replaced, self._tell)
+        self.outside = writer.Outside(self.project, self.records, made, choices, self._tell)
         self.run = runs.Run(made, choices, self.outside)
         self.steps = self.run.steps()
         log(u"Sheet Export: {} files to {}", made["files"], choices["folder"])
@@ -274,11 +272,13 @@ class SheetExportWindow(WebToolWindow):
         """Write the report, and tell the page how it ended."""
         run, outside = self.run, self.outside
         for folder in outside.left:
-            run.note(u"{} could not be deleted. A file from before can be in there.".format(folder), True)
+            run.note(u"{} could not be deleted. Only what Revit wrote is in there.".format(folder), True)
         reports, why = outside.report(run, run.result())
+        outside.finish()
         self.steps, self._listed = None, {}
         result = run.result(reports, why)
-        self.may_open.update([result["folder"]] + reports + [each["path"] for each in run.files] + ([run.combined["path"]] if run.combined and run.combined["path"] else []))
+        self.may_open.update([result["folder"]] + reports + [each["path"] for each in run.files] + [each["path"] for each in (run.combined,) if each and each["path"]] + [
+            each["folder"] for each in (result["replaced"], run.singles) if each and each["folder"]])
         log(u"Sheet Export: {}. {}", result["title"], result["sentence"])
         self._tell(EVENT_FINISHED, result)
         if run.choices["open_folder"] and result["ok"]:

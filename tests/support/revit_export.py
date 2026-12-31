@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import enum
+import os
 from pathlib import Path
 import shutil
 import types
@@ -248,33 +250,74 @@ class Collector:
         return iter(self.found)
 
 
+class Attributes(enum.IntFlag):
+    ReadOnly, Directory, Archive = 1, 16, 32
+
+
+def _found(path):
+    """What Windows says of a file. Its error 2 is that there is none in a folder that is there, and 3 that the way to it isn't there: only the first is .NET's FileNotFoundException."""
+    try:
+        return os.stat(path)
+    except FileNotFoundError as error:
+        if Path(path).parent.is_dir():
+            raise
+        raise OSError(3, "Could not find a part of the path '{}'.".format(path)) from error
+
+
+def _ticks(seconds):
+    return types.SimpleNamespace(Ticks=seconds // 100 + 621355968000000000)
+
+
+class FileInfo:
+    """Also what a DirectoryInfo lists."""
+
+    def __init__(self, path):
+        self.Name, self._path = Path(path).name, path
+
+    Length = property(lambda self: _found(self._path).st_size)
+    LastWriteTimeUtc = property(lambda self: _ticks(_found(self._path).st_mtime_ns))
+    CreationTimeUtc = property(lambda self: _ticks(getattr(_found(self._path), "st_birthtime_ns", _found(self._path).st_ctime_ns)))
+    Attributes = property(lambda self: Attributes.Directory if os.path.isdir(self._path) else Attributes.Archive)
+
+
+class DirectoryInfo(FileInfo):
+    def EnumerateFileSystemInfos(self):
+        return [FileInfo(each.path) for each in os.scandir(self._path)]
+
+
 def system_io(held):
     """What files.py uses of System.IO. ``held`` are the files that another program has open."""
     from tests.support import workbooks
     module = workbooks.system_io()
     module.held = held
-    free = module.File
+
+    def free(path):
+        if str(path) in held:
+            raise OSError(32, "The process cannot access the file because it is being used by another process.")
 
     class File:
         @staticmethod
         def Delete(path):
-            if str(path) in held:
-                raise OSError(32, "The process cannot access the file because it is being used by another process.")
+            free(path)
             Path(path).unlink(missing_ok=True)
 
         @staticmethod
-        def Replace(new, old, backup, leave_rights=False):
-            assert leave_rights
-            if str(old) in held or str(new) in held:
-                raise OSError(32, "The process cannot access the file because it is being used by another process.")
-            free.Replace(new, old, backup)
+        def Move(path, place):
+            free(path)
+            _found(path)
+            os.rename(path, place)          # on Windows not over another one
 
         @staticmethod
         def Copy(source, target):
             assert not Path(target).exists()
-            shutil.copyfile(source, target)
+            shutil.copy2(source, target)
 
-    module.File = File
+        @staticmethod
+        def GetAttributes(path):
+            _found(path)
+            return FileInfo(path).Attributes
+
+    module.File, module.FileInfo, module.DirectoryInfo, module.FileAttributes, module.FileNotFoundException = File, FileInfo, DirectoryInfo, Attributes, FileNotFoundError
     return module
 
 

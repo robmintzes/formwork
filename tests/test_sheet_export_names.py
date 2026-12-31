@@ -27,7 +27,7 @@ def value_of(key, kind, name):
 
 def plan(there=(), sheets=SHEETS, **choices):
     choices = names.choices_in({**CHOICES, "sheets": [each["id"] for each in sheets], "folder": "D:\\Out", **choices})
-    return names.plan(choices, sheets, value_of, lambda folder: set(name.lower() for where, name in there if where == folder), NOW)
+    return names.plan(choices, sheets, value_of, lambda folder: {name.lower(): (None if name.endswith("/") else (len(name), 7), name) for where, name in there if where == folder}, NOW)
 
 
 def files(made, form="pdf"):
@@ -122,15 +122,48 @@ class PlanTests(unittest.TestCase):
         made = plan(there=[("D:\\Out", "a-103 - DETAILS.pdf"), ("D:\\Out", "tower combined.PDF"), ("D:\\Else", "A-101 - Finish Plan.pdf")], combine=True)
         self.assertEqual([row["files"]["pdf"]["replaces"] for row in made["rows"]], [False, False, True])
         self.assertEqual((made["replaces"], made["combined"]["replaces"], made["ready"]), (2, True, True))
+        self.assertEqual(made["approved"], {"d:\\out\\a-103 - details.pdf": (19, 7), "d:\\out\\tower combined.pdf": (18, 7)}, "which version of each")
+
+    def test_a_folder_in_the_place_of_a_file(self) -> None:
+        there = [("D:\\Out", "A-103 - Details.pdf/"), ("D:\\Out", "Tower Combined.pdf/")]
+        made = names.plan(names.choices_in({**CHOICES, "sheets": ["3"], "folder": "D:\\Out", "combine": True}), SHEETS[2:], value_of, lambda folder: {name[:-1].lower(): (None, name[:-1]) for _, name in there}, NOW)
+        self.assertEqual((made["rows"][0]["problems"], made["problems"], made["approved"], made["ready"]), (["There is a folder named A-103 - Details.pdf."], ["There is a folder named Tower Combined.pdf."], {}, False))
+
+    def test_what_belongs_to_a_dwg_that_is_there(self) -> None:
+        names_there = ["A-101 - Finish Plan-Level 1.dwg", "a-101 - finish plan.PCP", "A-101 - Finish Plan.pdf", "A-101 - Finish Plan 2.dwg", "A-101 - Finish Planning.dwg", "A-103 - Details-Logo.png", "Logo.png"]
+        there = [("D:\\Out", name) for name in names_there]
+        made = plan(there=there, formats=["dwg"], one_dwg=False)
+        self.assertEqual([row["files"]["dwg"]["beside"] for row in made["rows"]], [["A-101 - Finish Plan-Level 1.dwg", "a-101 - finish plan.PCP"], [], ["A-103 - Details-Logo.png"]])
+        self.assertEqual((made["may_replace"], made["replaces"], sorted(made["approved"])), (3, 0, ["d:\\out\\a-101 - finish plan-level 1.dwg", "d:\\out\\a-101 - finish plan.pcp", "d:\\out\\a-103 - details-logo.png"]))
+        self.assertEqual(plan(there=there, formats=["dwg"])["rows"][0]["files"]["dwg"]["beside"], ["a-101 - finish plan.PCP"], "with all in one, Revit makes no other DWGs")
+        made = plan(there=there, formats=["dwg"], one_dwg=False, typed={"2": {"dwg": "A-101 - Finish Plan-Level 1"}})
+        self.assertEqual((made["rows"][0]["files"]["dwg"]["beside"], made["replaces"]), (["a-101 - finish plan.PCP"], 1), "what is another sheet's is never beside one")
+        self.assertNotIn("beside", plan(there=there)["rows"][0]["files"]["pdf"])
+
+    def test_only_the_combined_one(self) -> None:
+        there = [("D:\\Out", "A-101 - Finish Plan.pdf"), ("D:\\Out", "Tower Combined.pdf")]
+        made = plan(there=there, combine=True, only_combined=True)
+        self.assertEqual((made["replaces"], list(made["approved"])), (1, ["d:\\out\\tower combined.pdf"]), "a single one stays as it is")
+        self.assertEqual(plan(there=there, only_combined=True)["replaces"], 1, "without a combined one, it is as if it weren't checked")
+        self.assertEqual(plan(combine=True, only_combined=True, formats=["dwg"])["ready"], True)
 
     def test_a_path_that_is_too_long(self) -> None:
-        long = "x" * (259 - len("D:\\Out\\.fw-123456\\~before .pdf"))
-        self.assertTrue(plan(template=long, sheets=SHEETS[:1])["ready"], "it has to fit there, too, while another one takes its place")
+        long = "x" * (259 - len("D:\\Out\\.fw-123456\\.pdf"))
+        self.assertTrue(plan(template=long, sheets=SHEETS[:1])["ready"], "it has to fit there, too, on its way")
         made = plan(template=long + "yy", sheets=SHEETS[:1], formats=["pdf", "dwg"], by_format=False)
         self.assertEqual(made["rows"][0]["problems"], ["The path of the PDF is too long for Windows, by 2.", "The path of the DWG is too long for Windows, by 2."])
-        self.assertLess(len(plan(combine=True, combined_name=long)["combined"]["part"]) + len(" 999"), 259, "an incomplete one has room for a number")
+        long = "x" * (259 - len("D:\\Out\\ incomplete 999.pdf"))
+        self.assertEqual(len(plan(combine=True, combined_name=long)["combined"]["part"]) + len(" 999"), 259, "an incomplete one has room for a number")
         self.assertTrue(plan(combine=True, combined_name=long)["ready"])
         self.assertEqual(plan(combine=True, combined_name=long + "y")["problems"], ["The path of the combined PDF is too long for Windows, by 1."])
+        room = 259 - len("D:\\Out\\_Export Reports\\Replaced 2026-12-31 1430 2\\.pdf")
+        for more, why in (("", []), ("yyy", ["{}.pdf is there already and can't be kept, because its path would be too long for Windows, by 3."])):
+            name = "x" * room + more
+            made = plan(there=[("D:\\Out", name + ".pdf")], template=name, sheets=SHEETS[:1])
+            self.assertEqual((made["rows"][0]["problems"], made["replaces"]), ([each.format(name) for each in why], 1))
+        room = 259 - len("D:\\Out\\Single PDFs 2026-12-31 1430 2\\.pdf")
+        self.assertTrue(plan(template="x" * room, sheets=SHEETS[:1], combine=True, only_combined=True)["ready"])
+        self.assertEqual(plan(template="x" * (room + 1), sheets=SHEETS[:1], combine=True, only_combined=True)["rows"][0]["problems"], ["The path of the PDF is too long for Windows, by 1."])
 
     def test_a_name_that_windows_has_for_another_file(self) -> None:
         made = plan(typed={"1": {"pdf": "FINISH~1"}, "2": {"pdf": "Plan ~1"}, "3": {"pdf": "Finishes~1"}}, formats=["pdf", "dwg"], template="{number}")
@@ -163,7 +196,7 @@ class ChoiceTests(unittest.TestCase):
     def test_choices_are_completed(self) -> None:
         made = names.choices_in({"sheets": ["1"], "formats": ["dwg", "txt", "pdf"], "folder": " D:\\Out "})
         self.assertEqual((made["formats"], made["folder"], made["typed"]), (["pdf", "dwg"], "D:\\Out", {}))
-        self.assertEqual([made[key] for key in ("one_dwg", "raster_all", "combine", "delete_singles", "open_folder", "by_format")], [True, False, False, False, True, True])
+        self.assertEqual([made[key] for key in ("one_dwg", "raster_all", "combine", "only_combined", "open_folder", "by_format")], [True, False, False, False, True, True])
         self.assertEqual(names.choices_in(None)["sheets"], [])
 
     def test_anything_else_is_refused(self) -> None:

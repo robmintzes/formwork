@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import time
 import types
 import unittest
 from unittest import mock
@@ -67,7 +68,14 @@ class ExportCase(unittest.TestCase):
         return self.heard("export_finished")[0]
 
     def files(self, folder: str = "Issue") -> list[str]:
-        return sorted(str(path.relative_to(self.out / folder)) for path in (self.out / folder).rglob("*") if path.is_file() and not path.name.startswith("Sheet Export "))
+        return sorted(str(path.relative_to(self.out / folder)) for path in (self.out / folder).rglob("*") if path.is_file() and "_Export Reports" not in path.parts)
+
+    def replaced(self, folder: str = "Issue") -> dict[str, str]:
+        """The files from before that were in the way, and what they say."""
+        return {path.name: says(path) for path in sorted((self.out / folder / "_Export Reports").glob("Replaced */*"))}
+
+    def replaced_folders(self) -> list[Path]:
+        return sorted((self.out / "Issue" / "_Export Reports").glob("Replaced *"))
 
     def working(self) -> list[str]:
         """The working folders that are there."""
@@ -467,6 +475,7 @@ class RunTests(ExportCase):
         self.held.clear()
         self.assertEqual(self.export("A-201", formats=["dwg"], one_dwg=False)["status"], "done")
         self.assertEqual((self.files(), [says(issue / name) for name in names[:3]], self.working()), (names, ["Lobby - East", "Lobby 3D", "A-201 AIA"], []))
+        self.assertEqual(self.replaced(), {name: "issued" for name in names[:1] + names[2:]})
 
     def test_the_dwg_of_a_view_isnt_the_one_of_the_sheet(self) -> None:
         issue, name = self.out / "Issue", "A-201 - Lobby Elevations"
@@ -513,17 +522,51 @@ class RunTests(ExportCase):
         for name in ("A-9 - Schedules.dwg", "A-9 - Schedules.pcp"):
             (issue / name).write_text("issued")
         self.held.add(str(issue / "A-9 - Schedules.dwg"))
-        replace = self.script.files.File.Replace
+        move = self.script.files.File.Move
 
-        def once(new, old, backup, leave_rights):
-            if Path(new).name.startswith("~before "):
+        def no_way_back(path, place):
+            if ".fw-" in place or "Replaced " in path:
                 raise OSError(5, "The network path was not found")
-            replace(new, old, backup, leave_rights)
-        with mock.patch.object(self.script.files.File, "Replace", staticmethod(once)):
+            move(path, place)
+        with mock.patch.object(self.script.files.File, "Move", staticmethod(no_way_back)):
+            done = self.export("A-9", formats=["dwg"])
+        self.assertEqual((says(issue / "A-9 - Schedules.pcp"), says(issue / "A-9 - Schedules.dwg"), self.replaced(), self.working()), ("plot", "issued", {"A-9 - Schedules.pcp": "issued"}, []))
+        self.assertEqual(self.heard("export_file")[0]["note"], "A-9 - Schedules.dwg is open in another program. Close it there, then export again. New already: A-9 - Schedules.pcp. "
+                         "In {} now, from before: A-9 - Schedules.pcp.".format(self.replaced_folders()[0]))
+        self.assertEqual((done["replaced"]["count"], done["replaced"]["folder"], done["replaced"]["size"]), (1, str(self.replaced_folders()[0]), 6))
+
+    def test_a_file_beside_a_dwg_that_somebody_has_changed(self) -> None:
+        """Another program, or a sync, is faster than the way back."""
+        issue, name = self.out / "Issue", "A-9 - Schedules"
+        issue.mkdir()
+        for ending in (".dwg", ".pcp"):
+            (issue / (name + ending)).write_text("issued")
+        move = self.script.files.File.Move
+
+        def meanwhile(path, place):
+            if path.endswith("Issue\\" + name + ".dwg"):
+                (issue / (name + ".pcp")).write_text("synced just now")
+                raise OSError(32, "The process cannot access the file")
+            move(path, place)
+        with mock.patch.object(self.script.files.File, "Move", staticmethod(meanwhile)):
             self.export("A-9", formats=["dwg"])
-        folder = self.working()
-        self.assertEqual((len(folder), says(issue / folder[0] / "~before A-9 - Schedules.pcp"), says(issue / "A-9 - Schedules.pcp"), says(issue / "A-9 - Schedules.dwg")), (1, "issued", "plot", "issued"))
-        self.assertIn(" These belong to it and are new already: A-9 - Schedules.pcp. Where there was one before, it is in {}.".format(issue / folder[0]), self.heard("export_file")[0]["note"])
+        self.assertEqual((says(issue / (name + ".pcp")), says(issue / (name + ".dwg")), self.replaced()), ("synced just now", "issued", {name + ".pcp": "issued"}), "all three are there")
+
+    def test_only_files_that_the_list_has_named_are_replaced_beside_a_dwg(self) -> None:
+        issue, ours, other = self.out / "Issue", "A-201 - Lobby Elevations-Lobby 3D.dwg", "A-201 - Lobby Elevations-Lobby - East.dwg"
+        issue.mkdir()
+        (issue / ours).write_bytes(small_dwg("issued"))
+        choices = {"formats": ["dwg"], "one_dwg": False}
+        made = self.window.plan(self.choices("A-201", "A-9", **choices))
+        self.assertEqual((made["rows"][1]["files"]["dwg"]["beside"], made["rows"][0]["files"]["dwg"]["beside"], made["may_replace"], made["replaces"]), ([ours], [], 1, 0))
+        self.assertEqual(self.window.plan(self.choices("A-201", formats=["dwg"]))["may_replace"], 0, "with everything in one, Revit writes none")
+        self.begin("A-201", **choices)
+        (issue / other).write_bytes(small_dwg("came just now"))
+        self.window.idle()
+        self.assertEqual(self.heard("export_file")[0]["note"], "Revit wrote {} with it, and the folder has another file of that name. Export this sheet into a folder of its own.".format(other))
+        self.assertEqual((self.files(), says(issue / ours)), ([other, ours], "issued"))
+        self.assertEqual(self.export("A-201", **choices)["status"], "done")
+        self.assertEqual(self.replaced(), {ours: "issued", other: "came just now"})
 
     def test_two_sheets_can_need_the_same_file(self) -> None:
         real = self.doc.Export
@@ -551,9 +594,9 @@ class RunTests(ExportCase):
             Path(folder, "Logo.png").write_text("ours")
             return real(folder, *rest)
 
-        def after_somebody_else(pairs, may_replace):
+        def after_somebody_else(*args):
             logo.write_text("theirs")
-            put(pairs, may_replace)
+            return put(*args)
         self.doc.Export = export
         with mock.patch.object(self.script.files, "put", after_somebody_else):
             self.export("A-9", formats=["dwg"])
@@ -578,7 +621,7 @@ class RunTests(ExportCase):
         choices = self.choices("A-9")
         self.assertEqual(self.window.execute(choices)["started"], 0, "it has shown nothing yet")
         for change in (lambda: setattr(self.doc.sheets["A-9"], "Name", "Renamed"), lambda: choices.update(raster=[self.id("A-9")]), lambda: choices.update(folder=str(self.out / "Else")),
-                       lambda: choices.update(combine=True), lambda: choices.update(delete_singles=True), lambda: choices.update(pdf_setup="Full Size")):
+                       lambda: choices.update(combine=True), lambda: choices.update(only_combined=True), lambda: choices.update(pdf_setup="Full Size")):
             self.window.plan(choices)
             change()
             self.doc.change()
@@ -669,7 +712,7 @@ class RunTests(ExportCase):
         (self.out / "Two" / "Tower Combined.pdf").write_text("somebody else's")
         self.window.idle()
         done = self.heard("export_finished")[0]
-        self.assertEqual((done["combined"]["why"], done["deleted"], self.files("Two")), (words.format("Tower Combined.pdf"), [], ["A-10 - Details.pdf", "Tower Combined.pdf"]))
+        self.assertEqual((done["combined"]["why"], done["replaced"], self.files("Two")), (words.format("Tower Combined.pdf"), None, ["A-10 - Details.pdf", "Tower Combined.pdf"]))
         self.assertEqual((self.working(), self.sets()), ([], []))
 
     def test_one_run_at_a_time(self) -> None:
@@ -710,9 +753,77 @@ class ReplacingTests(ExportCase):
 
     def test_new_files_take_the_place_of_old_ones(self) -> None:
         self.assertEqual(self.window.plan(self.choices("A-9", formats=["pdf", "dwg"], by_format=False))["replaces"], 2)
-        self.export("A-9", formats=["pdf", "dwg"], by_format=False)
+        done = self.export("A-9", formats=["pdf", "dwg"], by_format=False)
         self.assertEqual((self.pages("A-9 - Schedules.pdf"), says(self.dwg)), (["A-9"], "A-9 AIA"))
         self.assertEqual((self.files(), self.working()), (["A-9 - Schedules.dwg", "A-9 - Schedules.pcp", "A-9 - Schedules.pdf"], []))
+        self.assertEqual(self.replaced(), {self.dwg.name: "from before", self.pdf.name: "%PDF-1.4 from before"}, "the old ones are still there")
+        folder = self.replaced_folders()[0]
+        self.assertRegex(folder.name, r"^Replaced 20[0-9]{2}-[0-9]{2}-[0-9]{2} [0-9]{4}$")
+        self.assertEqual(done["replaced"], {"count": 2, "folder": str(folder), "size": 31})
+        self.assertEqual(done["sentence"], "2 files exported. 2 files from before are in _Export Reports\\{} now (1 KB).".format(folder.name))
+        self.assertIn("From before, and in {} now\n  {}\n  {}".format(folder, folder / self.pdf.name, folder / self.dwg.name), Path(done["reports"][0]).read_text(encoding="utf-8-sig"))
+        self.assertEqual(self.window.open_path(str(folder)), {"why": ""})
+
+    def test_each_run_has_a_folder_of_its_own_for_them(self) -> None:
+        for _ in range(3):
+            self.export("A-9")
+        self.assertEqual([[path.name for path in folder.iterdir()] for folder in self.replaced_folders()], [[self.pdf.name]] * 3)
+        self.assertEqual(says(self.replaced_folders()[0] / self.pdf.name), "%PDF-1.4 from before")
+
+    def test_a_run_that_replaces_nothing_has_no_folder_for_it(self) -> None:
+        self.assertIsNone(self.export("A-10")["replaced"])
+        self.held.add(str(self.pdf))
+        self.assertIsNone(self.export("A-9")["replaced"])
+        self.assertEqual(self.replaced_folders(), [])
+
+    def test_a_file_that_has_changed_since_the_list_isnt_replaced(self) -> None:
+        self.begin("A-9", "A-10")
+        self.pdf.write_bytes(b"%PDF-1.4 with somebody's comments")
+        self.window.idle()
+        self.assertEqual([(each["status"], each["note"]) for each in self.heard("export_file")], [("failed", "A-9 - Schedules.pdf has changed since the list was made, so it isn't replaced."), ("ok", "")])
+        self.assertEqual((self.pdf.read_bytes(), self.replaced_folders()), (b"%PDF-1.4 with somebody's comments", []))
+
+    def test_one_that_has_changed_when_export_is_pressed_is_shown_first(self) -> None:
+        choices = self.choices("A-9")
+        self.window.plan(choices)
+        os.utime(self.pdf, (1700000000, 1700000000))
+        self.assertEqual((self.window.execute(choices)["started"], self.window.execute(choices)["started"]), (0, 1))
+
+    def test_one_that_changes_at_that_very_moment_goes_back(self) -> None:
+        move = self.script.files.File.Move
+
+        def meanwhile(path, place):
+            if path == str(self.pdf):
+                self.pdf.write_bytes(b"%PDF-1.4 with somebody's comments")
+            move(path, place)
+        with mock.patch.object(self.script.files.File, "Move", staticmethod(meanwhile)):
+            self.export("A-9")
+        self.assertRegex(self.heard("export_file")[0]["note"], "^A-9 - Schedules.pdf has changed since the list was made, so it isn't replaced")
+        self.assertIn(b"%PDF-1.4 with somebody's comments", [path.read_bytes() for path in [self.pdf, *self.folder.glob("_Export Reports/Replaced */*.pdf")] if path.exists()], "it is never lost")
+
+    def test_somebody_puts_a_file_there_on_the_way(self) -> None:
+        move = self.script.files.File.Move
+
+        def meanwhile(path, place):
+            move(path, place)
+            if path == str(self.pdf):
+                self.pdf.write_text("somebody else's")
+        with mock.patch.object(self.script.files.File, "Move", staticmethod(meanwhile)):
+            done = self.export("A-9")
+        self.assertRegex(self.heard("export_file")[0]["note"], r"^A-9 - Schedules.pdf can't be put in its place\. .* In .* now, from before: A-9 - Schedules.pdf\.$")
+        self.assertEqual((says(self.pdf), self.replaced(), done["replaced"]["count"]), ("somebody else's", {self.pdf.name: "%PDF-1.4 from before"}, 1))
+
+    def test_a_folder_in_the_place_of_a_file(self) -> None:
+        self.pdf.unlink()
+        self.pdf.mkdir()
+        made = self.window.plan(self.choices("A-9"))
+        self.assertEqual((made["ready"], made["rows"][0]["problems"], made["replaces"]), (False, ["There is a folder named A-9 - Schedules.pdf."], 0))
+
+    def test_without_a_folder_for_the_old_one_it_stays(self) -> None:
+        with mock.patch.object(self.script.files, "new_folder", mock.Mock(side_effect=OSError(28, "There is not enough space on the disk"))):
+            self.export("A-9")
+        self.assertEqual(self.heard("export_file")[0]["note"], "There is no folder for the file from before, so it isn't replaced. There is not enough space on the disk.")
+        self.assertEqual((says(self.pdf), self.working()), ("%PDF-1.4 from before", []))
 
     def test_an_export_that_fails_leaves_the_old_ones(self) -> None:
         def half(doc, options):
@@ -725,29 +836,26 @@ class ReplacingTests(ExportCase):
 
     def test_a_file_that_somebody_has_for_a_moment(self) -> None:
         """As a virus scanner has one that was just written."""
-        real, tries = self.script.files.File.Replace, []
+        real, tries = self.script.files.File.Move, []
 
         def busy(*args):
             tries.append(args)
             if len(tries) < 3:
                 raise OSError(1224, "The requested operation cannot be performed on a file with a user-mapped section open")
             real(*args)
-        with mock.patch.object(self.script.files.File, "Replace", staticmethod(busy)), mock.patch.object(self.script.files, "WAITS", (0, 0, 0)):
+        with mock.patch.object(self.script.files.File, "Move", staticmethod(busy)), mock.patch.object(self.script.files, "WAITS", (0, 0, 0)):
             self.assertEqual(self.export("A-9")["status"], "done")
-        self.assertEqual((len(tries), self.pages("A-9 - Schedules.pdf"), self.working()), (3, ["A-9"], []))
+        self.assertEqual((len(tries), self.pages("A-9 - Schedules.pdf"), self.working()), (4, ["A-9"], []))
 
-    def test_a_replacement_that_went_half_of_the_way_is_begun_again(self) -> None:
-        real, tries = self.script.files.File.Replace, []
+    def test_a_move_whose_answer_got_lost_is_done(self) -> None:
+        real = self.script.files.File.Move
 
-        def half(new, old, backup, leave_rights):
-            tries.append(new)
-            if len(tries) < 2:
-                os.replace(old, backup)
-                raise OSError(1176, "Unable to move the replacement file")
-            real(new, old, backup, leave_rights)
-        with mock.patch.object(self.script.files.File, "Replace", staticmethod(half)), mock.patch.object(self.script.files, "WAITS", (0,)):
+        def lost(path, place):
+            real(path, place)
+            raise OSError(59, "An unexpected network error occurred")
+        with mock.patch.object(self.script.files.File, "Move", staticmethod(lost)):
             self.assertEqual(self.export("A-9")["status"], "done")
-        self.assertEqual((len(tries), self.pages("A-9 - Schedules.pdf"), self.working()), (2, ["A-9"], []))
+        self.assertEqual((self.pages("A-9 - Schedules.pdf"), self.replaced(), self.working()), (["A-9"], {self.pdf.name: "%PDF-1.4 from before"}, []))
 
     def test_a_read_only_file_stays(self) -> None:
         self.pdf.chmod(0o444)
@@ -766,28 +874,30 @@ class ReplacingTests(ExportCase):
         self.assertEqual((self.pdf.read_bytes(), self.dwg.read_text(), self.working()), (b"%PDF-1.4 from before", "from before", []))
         self.assertEqual([(number, kind) for number, kind, *_ in self.doc.calls].count(("A-9", "pdf")), 1, "no raster for a file that is only locked")
 
-    def test_windows_can_lose_the_old_one_on_the_way(self) -> None:
-        def replace(new, old, backup, leave_rights):
-            os.replace(old, backup)
-            raise OSError(1176, "Unable to move the replacement file")
-        with mock.patch.object(self.script.files.File, "Replace", staticmethod(replace)):
-            self.export("A-9")
-            self.assertEqual((self.pdf.read_bytes(), self.working()), (b"%PDF-1.4 from before", []), "it is brought back")
-            rename = os.rename
+    def test_a_connection_that_is_gone_in_the_middle(self) -> None:
+        """Nobody can tell then what has happened, so nothing is said to be as it was."""
+        files, move, gone = self.script.files, self.script.files.File.Move, []
 
-            def refused(old, new):
-                if "~before " in old:
-                    raise OSError(5, "The network path was not found")
-                rename(old, new)
-            with mock.patch.object(self.script.files.os, "rename", refused):
-                done = self.export("A-9", combine=True)
-        folder = self.working()
-        self.assertEqual(len(folder), 1)
-        self.assertEqual((self.out / "Issue" / folder[0] / "~before A-9 - Schedules.pdf").read_bytes(), b"%PDF-1.4 from before", "where it can't be brought back, it is never deleted")
-        self.assertEqual(self.heard("export_file")[0]["note"], "A-9 - Schedules.pdf can't be replaced. Unable to move the replacement file. The one from before could not be brought back. It is in {}.".format(
-            self.out / "Issue" / folder[0]))
-        self.assertRegex(self.heard("export_note")[-1]["text"], r"\.fw-[0-9a-f]{6} could not be deleted\. A file from before can be in there\.$")
-        self.assertIn(folder[0], Path(done["reports"][0]).read_text(encoding="utf-8-sig"))
+        def until(path, place):
+            if path == str(self.pdf):
+                move(path, place)
+                gone.append(True)
+            if gone:
+                raise OSError(53, "The network path was not found")
+            move(path, place)
+        attributes = files.File.GetAttributes
+
+        def unreachable(path):
+            if gone:
+                raise OSError(53, "The network path was not found")
+            return attributes(path)
+        with mock.patch.object(files.File, "Move", staticmethod(until)), mock.patch.object(files.File, "GetAttributes", staticmethod(unreachable)):
+            done = self.export("A-9")
+        self.assertEqual((self.pdf.exists(), self.replaced(), done["replaced"]), (False, {self.pdf.name: "%PDF-1.4 from before"}, None))
+        self.assertEqual(self.heard("export_file")[0]["note"], "A-9 - Schedules.pdf can't be replaced. The network path was not found. Nobody can tell now what became of A-9 - Schedules.pdf. Look there again, and in {}.".format(
+            self.replaced_folders()[0]))
+        self.assertRegex(self.heard("export_note")[-1]["text"], r"\.fw-[0-9a-f]{6} could not be deleted\. Only what Revit wrote is in there\.$")
+        self.assertIn(self.working()[0], Path(done["reports"][0]).read_text(encoding="utf-8-sig"))
 
     def test_only_working_folders_and_own_files_are_ever_deleted(self) -> None:
         files = self.script.files
@@ -798,23 +908,26 @@ class ReplacingTests(ExportCase):
             with self.assertRaisesRegex(ValueError, "so it stays"):
                 files.delete_set(str(path))
 
-    def test_a_single_pdf_goes_only_when_it_is_just_as_it_was(self) -> None:
-        files, other = self.script.files, "it is another file now"
-        self.assertEqual(files.delete_single(str(self.dwg), files.content_of(str(self.dwg))), other, "it only deletes PDFs")
-        before = files.content_of(str(self.pdf))
-        self.pdf.write_bytes(b"%PDF-1.4 from BEFORE")
-        self.assertEqual((files.delete_single(str(self.pdf), before), self.pdf.exists()), (other, True))
-        self.assertEqual((files.delete_single(str(self.pdf), files.content_of(str(self.pdf))), self.pdf.exists()), ("", False))
-
-    def test_a_working_folder_with_a_file_from_before_stays(self) -> None:
-        folder = Path(self.script.files.working_folder(str(self.folder)))
-        (folder / "~before A-9.pdf").write_text("issued")
-        self.assertEqual((self.script.files.put_away(str(folder)), folder.exists()), ("a file from before is in it", True))
+        for path in (self.folder, self.folder / "singles-123", self.folder / "singles-0123456789ab x"):
+            with self.assertRaisesRegex(ValueError, "so it stays"):
+                files.delete_singles(str(path))
 
     def test_a_place_that_cant_be_reached_isnt_empty(self) -> None:
-        self.assertEqual(self.script.files.put_away(str(self.folder / ".fw-123456")), "")
-        self.assertEqual(self.script.files.put_away(str(self.out / "gone" / ".fw-123456")), "its place can't be reached")
+        files, folder = self.script.files, Path(self.script.files.working_folder(str(self.folder)))
+        self.assertEqual(files.put_away(str(self.folder / ".fw-123456")), "")
+        self.assertRegex(files.put_away(str(self.out / "gone" / ".fw-123456")), "Could not find a part of the path")
+        with mock.patch.object(files.File, "GetAttributes", staticmethod(mock.Mock(side_effect=PermissionError(5, "Access is denied")))):
+            self.assertEqual((files.put_away(str(folder)), folder.exists()), ("Access is denied", True))
 
+    def test_what_is_in_a_folder(self) -> None:
+        files = self.script.files
+        found = files.listing(str(self.folder))
+        self.assertEqual(found[self.pdf.name.lower()], (files.version_of(str(self.pdf)), self.pdf.name))
+        self.assertEqual((files.version_of(str(self.folder / "none.pdf")), files.listing(str(self.out))["issue"]), (None, (None, "Issue")))
+        with self.assertRaisesRegex(files.NotWritten, "^There is a folder named Issue.$"):
+            files.version_of(str(self.folder))
+        with self.assertRaisesRegex(OSError, "Could not find a part of the path"):
+            files.version_of(str(self.out / "gone" / "a.pdf"))
 
 
 class CombinedTests(ExportCase):
@@ -826,27 +939,82 @@ class CombinedTests(ExportCase):
         self.assertEqual({key: self.heard("export_file")[-1][key] for key in ("id", "name", "note", "status")}, {"id": "", "name": "Tower Combined.pdf", "note": "", "status": "ok"})
         self.assertIn("combine", [each["phase"] for each in self.heard("export_progress")])
 
-    def test_single_ones_go_when_they_are_all_in_it(self) -> None:
-        done = self.export("A-9", "A-10", combine=True, delete_singles=True, formats=["pdf", "dwg"], by_format=False)
-        self.assertEqual(self.files(), ["A-10 - Details.dwg", "A-10 - Details.pcp", "A-9 - Schedules.dwg", "A-9 - Schedules.pcp", "Tower Combined.pdf"])
-        self.assertEqual([Path(path).name for path in done["deleted"]], ["A-9 - Schedules.pdf", "A-10 - Details.pdf"])
-        self.assertEqual(done["sentence"], "The combined PDF has all sheets. 2 single PDFs were deleted, as you asked. 2 other files exported.")
-        self.assertEqual(self.export("A-9", combine=True, delete_singles=True)["sentence"], "The combined PDF has all sheets. One single PDF was deleted, as you asked.")
+    def singles(self) -> list[str]:
+        """The folders on this computer with single PDFs that wait for the combined one."""
+        return [path.name for path in Path(self.script.records.FOLDER).glob("singles-*")]
 
-    def test_single_ones_stay_when_a_sheet_is_missing(self) -> None:
+    def test_only_the_combined_one(self) -> None:
+        issue = self.out / "Issue"
+        issue.mkdir()
+        (issue / "A-9 - Schedules.pdf").write_text("issued")
+        self.assertEqual(self.window.plan(self.choices("A-9", "A-10", combine=True, only_combined=True))["replaces"], 0, "a single one from before is in nobody's way")
+        self.begin("A-9", "A-10", combine=True, only_combined=True, formats=["pdf", "dwg"], by_format=False)
+        self.window.idle(3)
+        self.assertEqual((self.files(), len(self.singles())), (["A-9 - Schedules.pdf"], 1), "there is never a single one in the folder")
+        self.window.idle()
+        done = self.heard("export_finished")[0]
+        self.assertEqual(self.files(), ["A-10 - Details.dwg", "A-10 - Details.pcp", "A-9 - Schedules.dwg", "A-9 - Schedules.pcp", "A-9 - Schedules.pdf", "Tower Combined.pdf"])
+        self.assertEqual((says(issue / "A-9 - Schedules.pdf"), self.singles(), done["replaced"]), ("issued", [], None))
+        self.assertEqual((done["status"], done["singles"]), ("done", {"inside": True, "folder": "", "why": ""}))
+        self.assertEqual(done["sentence"], "The combined PDF has all 2 sheets. 2 other files exported.")
+        self.assertEqual([each["number"] for each in self.heard("export_file") if each["inside"]], ["A-9", "A-10"], "the page hears of it")
+        self.assertEqual(self.export("A-9", combine=True, only_combined=True)["sentence"], "The combined PDF has the one sheet. 1 file from before is in _Export Reports\\{} now (1 KB).".format(
+            self.replaced_folders()[0].name))
+
+    def test_a_sheet_that_is_missing_in_it(self) -> None:
         self.export("A-9", "A-10", "A-101", combine=True)
+        before = {name: (self.out / "Issue" / name).read_bytes() for name in self.files()}
         self.doc.trouble = {("A-10", "pdf"): refuse("no")}
-        done = self.export("A-9", "A-10", "A-101", combine=True, delete_singles=True)
-        self.assertEqual((done["status"], done["combined"]["missing"], done["deleted"]), ("partly", ["A-10"], []))
-        self.assertEqual(done["sentence"], "2 files exported, 1 failed. The combined PDF lacks A-10. It is named Tower Combined incomplete.pdf.")
-        self.assertEqual((self.heard("export_file")[-1]["name"], self.heard("export_file")[-1]["note"]), ("Tower Combined incomplete.pdf", "Without A-10."))
-        self.assertEqual(self.pages("Tower Combined incomplete.pdf"), ["A-9", "A-101"])
-        self.assertEqual(self.pages("Tower Combined.pdf"), ["A-9", "A-10", "A-101"], "the complete one from before is still there")
-        self.assertIn("A-9 - Schedules.pdf", self.files())
-        self.assertEqual([each["text"] for each in self.heard("export_note")], ["The single PDFs stay, because the combined one doesn't have all sheets."])
+        done = self.export("A-9", "A-10", "A-101", combine=True, only_combined=True)
+        folder = Path(done["singles"]["folder"])
+        self.assertEqual((done["status"], done["combined"]["missing"], done["singles"]["inside"], folder.parent), ("partly", ["A-10"], False, self.out / "Issue"))
+        self.assertRegex(folder.name, r"^Single PDFs 20[0-9-]{8} [0-9]{4}$")
+        self.assertEqual(done["sentence"], "2 files exported, 1 failed. The combined PDF lacks A-10. It is named Tower Combined incomplete.pdf. The single PDFs are in the folder {}.".format(folder.name))
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), ["A-101 - Finish Plan - Level 1.pdf", "A-9 - Schedules.pdf"])
+        self.assertEqual([Path(each["path"]).parent for each in self.heard("export_file")[-2:]], [folder, folder], "the page opens them there")
+        self.assertEqual((self.window.open_path(str(folder / "A-9 - Schedules.pdf")), self.window.open_path(str(folder)), self.singles()), ({"why": ""}, {"why": ""}, []))
+        self.assertEqual({name: (self.out / "Issue" / name).read_bytes() for name in before}, before, "those from before are as they were")
+        self.assertIn(("Tower Combined incomplete.pdf", "Without A-10."), [(each["name"], each["note"]) for each in self.heard("export_file")])
+        self.assertEqual((self.pages("Tower Combined incomplete.pdf"), self.pages("Tower Combined.pdf")), (["A-9", "A-101"], ["A-9", "A-10", "A-101"]))
         self.doc.trouble = {("A-9", "pdf"): refuse("no")}
         self.assertEqual(Path(self.export("A-9", "A-10", combine=True)["combined"]["path"]).name, "Tower Combined incomplete 2.pdf", "another one that lacks other sheets doesn't replace it")
         self.assertEqual(self.pages("Tower Combined incomplete.pdf"), ["A-9", "A-101"])
+
+    def test_single_ones_that_cant_get_there(self) -> None:
+        self.doc.trouble = {("A-10", "pdf"): refuse("no")}
+        copy = self.script.files.File.Copy
+
+        def full(source, target):
+            if "Single PDFs" in target and "A-101" in target:
+                raise OSError(112, "There is not enough space on the disk")
+            copy(source, target)
+        with mock.patch.object(self.script.files.File, "Copy", staticmethod(full)):
+            done = self.export("A-9", "A-10", "A-101", combine=True, only_combined=True)
+        local = Path(self.script.records.FOLDER, self.singles()[0])
+        self.assertEqual(sorted(path.name for path in local.iterdir()), ["A-101 - Finish Plan - Level 1.pdf", "A-9 - Schedules.pdf"], "nothing is lost")
+        self.assertEqual(done["singles"]["why"], "Not all single PDFs could be copied into the folder. There is not enough space on the disk. For a week, they are in {}, too.".format(local))
+        self.assertEqual((self.heard("export_note")[-1], done["sentence"]), ({"text": done["singles"]["why"], "warns": True}, "2 files exported, 1 failed. The combined PDF lacks A-10. It is named Tower Combined incomplete.pdf."))
+
+    def test_no_single_ones_and_no_combined_one(self) -> None:
+        self.doc.trouble = {("A-9", "pdf"): refuse("no")}
+        done = self.export("A-9", combine=True, only_combined=True)
+        self.assertEqual((done["status"], done["singles"], self.files(), self.singles()), ("failed", None, [], []))
+
+    def test_a_stop_leaves_the_single_ones(self) -> None:
+        self.begin("A-9", "A-10", combine=True, only_combined=True)
+        self.window.idle(2)
+        self.window.stop()
+        self.window.idle()
+        done = self.heard("export_finished")[0]
+        self.assertEqual((done["status"], [Path(name).name for name in self.files()], self.singles()), ("stopped", ["A-9 - Schedules.pdf"], []))
+
+    def test_an_error_of_the_tool_leaves_the_single_ones(self) -> None:
+        self.begin("A-9", "A-10", combine=True, only_combined=True)
+        self.window.idle(2)
+        with mock.patch.object(self.window.outside, "rest", mock.Mock(side_effect=RuntimeError("odd"))):
+            self.window.idle()
+        done = self.heard("export_finished")[0]
+        self.assertEqual((len(self.files()), Path(done["singles"]["folder"]).is_dir()), (done["ok"], True))
 
     def test_it_is_made_on_this_computer_and_checked_where_it_arrives(self) -> None:
         self.begin("A-9", "A-10", combine=True)
@@ -860,71 +1028,59 @@ class CombinedTests(ExportCase):
         with mock.patch.object(self.script.files.File, "Copy", staticmethod(cut)):
             self.window.idle()
         done = self.heard("export_finished")[0]
-        self.assertEqual((done["status"], done["combined"]["why"]), ("partly", "The combined PDF did not arrive in {} as it was made.".format(self.out / "Issue")))
+        self.assertEqual(done["status"], "partly")
+        self.assertRegex(done["combined"]["why"], r"^set-[0-9a-f]{12}\.pdf did not arrive in .*\.fw-[0-9a-f]{6} as it was made\.$")
         self.assertEqual((self.files(), self.working(), self.sets()), (["A-10 - Details.pdf", "A-9 - Schedules.pdf"], [], []))
 
     def test_a_page_that_doesnt_get_into_it(self) -> None:
-        combining, choices = self.script.writer.combining, {"combine": True, "delete_singles": True}
+        combining, choices = self.script.writer.combining, {"combine": True}
         real = combining.read
         with mock.patch.object(combining, "read", lambda path: "" if self.doc.calls[-1][0] == "A-9" else real(path)):
             done = self.export("A-9", "A-10", **choices)
         self.assertEqual((done["status"], done["combined"]["why"]), ("partly", "The PDFs were not combined, because these didn't get into it: A-9."))
-        self.assertEqual((self.files(), self.sets(), done["deleted"]), (["A-10 - Details.pdf", "A-9 - Schedules.pdf"], [], []))
+        self.assertEqual((self.files(), self.sets()), (["A-10 - Details.pdf", "A-9 - Schedules.pdf"], []))
         add = combining.Combined.add
         with mock.patch.object(combining.Combined, "add", lambda whole, text: add(whole, text) + 1):
             self.assertEqual(self.export("A-9", **choices)["combined"]["why"], "A-9 can't be combined: it has 2 pages.")
 
     def test_a_page_is_never_in_it_twice(self) -> None:
         """What can go wrong for a sheet goes wrong before its page is in there: it is tried again as raster."""
-        checked, tries = self.script.files.checked, []
+        put, tries = self.script.files.put, []
 
-        def full(data, before=0):
+        def full(*args):
             tries.append(1)
             if len(tries) == 1:
                 raise MemoryError("There is no memory left.")
-            return checked(data, before)
-        with mock.patch.object(self.script.files, "checked", full):
-            done = self.export("A-9", "A-10", combine=True, delete_singles=True)
+            return put(*args)
+        with mock.patch.object(self.script.files, "put", full):
+            done = self.export("A-9", "A-10", combine=True, only_combined=True)
         self.assertEqual((self.pages("Tower Combined.pdf"), done["status"], self.files()), (["A-9 raster", "A-10"], "done", ["Tower Combined.pdf"]))
 
     def test_one_that_a_frozen_revit_left_goes_a_week_later(self) -> None:
         folder = Path(self.script.records.FOLDER)
         folder.mkdir()
         old, young, other = [folder / name for name in ("set-000000000001.pdf", "set-000000000002.pdf", "settled.pdf")]
-        for path in (old, young, other):
+        singles, fresh = folder / "singles-000000000001", folder / "singles-000000000002"
+        for path in (singles, singles / ".fw-123456", fresh):
+            path.mkdir()
+        for path in (old, young, other, singles / "A-9.pdf", singles / ".fw-123456" / "sheet.pdf", fresh / "A-9.pdf"):
             path.write_text("half")
-        for path in (old, other):
+        for path in (old, other, singles):
             os.utime(path, (1700000000, 1700000000))
         self.export("A-9", combine=True)
-        self.assertEqual((self.sets(), other.exists()), ([young.name], True))
-
-    def test_a_single_one_that_is_open_stays(self) -> None:
-        self.begin("A-9", "A-10", combine=True, delete_singles=True)
-        self.held.add(str(self.out / "Issue" / "A-9 - Schedules.pdf"))
-        self.window.idle()
-        self.assertEqual(self.files(), ["A-9 - Schedules.pdf", "Tower Combined.pdf"])
-        self.assertEqual(self.heard("export_note")[0]["text"], "One single PDF is still there: A-9 - Schedules.pdf.")
-        self.assertEqual([Path(path).name for path in self.heard("export_finished")[0]["deleted"]], ["A-10 - Details.pdf"])
+        self.assertEqual((self.sets(), self.singles(), other.exists(), (fresh / "A-9.pdf").exists()), ([young.name], [fresh.name], True, True))
 
     def test_the_combined_one_never_looks_at_the_place_of_a_file(self) -> None:
         put = self.script.files.put
 
-        def and_then_somebody_else(pairs, may_replace):
-            put(pairs, may_replace)
+        def and_then_somebody_else(pairs, *rest):
+            away = put(pairs, *rest)
             if pairs[0][1].endswith("A-9 - Schedules.pdf"):
                 Path(pairs[0][1]).write_bytes(revit_export.small_pdf("OTHER JOB"))
+            return away
         with mock.patch.object(self.script.files, "put", and_then_somebody_else):
-            self.export("A-9", "A-10", combine=True, delete_singles=True)
+            self.export("A-9", "A-10", combine=True)
         self.assertEqual((self.pages("Tower Combined.pdf"), self.pages("A-9 - Schedules.pdf")), (["A-9", "A-10"], ["OTHER JOB"]))
-
-    def test_a_single_one_that_is_another_file_by_then(self) -> None:
-        self.begin("A-9", "A-10", combine=True, delete_singles=True)
-        self.window.idle(2)
-        other = self.out / "Issue" / "A-9 - Schedules.pdf"
-        other.write_bytes(revit_export.small_pdf("OTHER JOB"))
-        self.window.idle()
-        self.assertEqual(self.pages("Tower Combined.pdf"), ["A-9", "A-10"], "the combined one has what Revit made")
-        self.assertEqual((self.files(), self.pages(other.name)), (["A-9 - Schedules.pdf", "Tower Combined.pdf"], ["OTHER JOB"]))
 
     def test_a_pdf_that_cant_be_combined(self) -> None:
         (self.out / "Issue").mkdir()
@@ -938,11 +1094,12 @@ class CombinedTests(ExportCase):
             path.write_bytes(path.read_bytes().replace(b"/Root 1 0 R", b"/Encrypt 5 0 R /Root 1 0 R"))
             return True
         self.doc.Export = protected
-        done = self.export("A-9", "A-10", combine=True, delete_singles=True)
-        self.assertEqual((done["status"], done["ok"], done["combined"]["path"], done["deleted"]), ("partly", 2, "", []))
-        self.assertEqual(done["sentence"], "2 files exported. A-9 can't be combined: it is protected.")
+        done = self.export("A-9", "A-10", combine=True, only_combined=True)
+        self.assertEqual((done["status"], done["ok"], done["combined"]["path"], done["replaced"]), ("partly", 2, "", None))
+        folder = Path(done["singles"]["folder"]).name
+        self.assertEqual(done["sentence"], "2 files exported. A-9 can't be combined: it is protected. The single PDFs are in the folder {}.".format(folder))
         self.assertEqual((old.read_bytes(), self.working()), (b"%PDF-1.4 from before", []))
-        self.assertEqual(self.files(), ["A-10 - Details.pdf", "A-9 - Schedules.pdf", "Tower Combined.pdf"])
+        self.assertEqual(self.files(), [folder + "\\A-10 - Details.pdf", folder + "\\A-9 - Schedules.pdf", "Tower Combined.pdf"])
         with mock.patch.object(self.script.writer.combining, "LARGEST", 100):
             self.doc.Export = real
             done = self.export("A-9", combine=True)
@@ -951,10 +1108,10 @@ class CombinedTests(ExportCase):
     def test_a_combined_one_that_is_open(self) -> None:
         self.export("A-9", combine=True)
         self.held.add(str(self.out / "Issue" / "Tower Combined.pdf"))
-        done = self.export("A-9", "A-10", combine=True, delete_singles=True)
+        done = self.export("A-9", "A-10", combine=True, only_combined=True)
         self.assertRegex(done["combined"]["why"], "^Tower Combined.pdf is open in another program")
         self.assertEqual(self.pages("Tower Combined.pdf"), ["A-9"])
-        self.assertIn("A-10 - Details.pdf", self.files())
+        self.assertIn("A-10 - Details.pdf", [Path(name).name for name in self.files()])
 
     def test_nothing_to_combine(self) -> None:
         self.doc.trouble = {("A-9", "pdf"): refuse("no")}
@@ -965,15 +1122,16 @@ class CombinedTests(ExportCase):
 
 class StoppingTests(ExportCase):
     def test_a_stop_comes_between_two_files(self) -> None:
-        self.begin("A-9", "A-10", "A-101", combine=True, delete_singles=True, open_folder=True)
+        self.begin("A-9", "A-10", "A-101", combine=True, only_combined=True, open_folder=True)
         self.window.idle(2)
         self.assertEqual(self.window.stop(), {"stopping": True})
         self.window.idle()
         done = self.heard("export_finished")[0]
         self.assertEqual((done["status"], done["title"], done["ok"], done["skipped"], done["not_done"]), ("stopped", "Stopped", 1, 2, [self.id("A-10"), self.id("A-101")]))
-        self.assertEqual(done["sentence"], "1 file exported, 2 left out. The PDFs were not combined, because the export was stopped.")
-        self.assertEqual((self.files(), self.working()), (["A-9 - Schedules.pdf"], []))
-        self.assertEqual({each["note"] for each in self.heard("export_file")[1:]}, {"Stopped before this file."})
+        self.assertEqual(done["sentence"], "1 file exported, 2 left out. The PDFs were not combined, because the export was stopped. The single PDFs are in the folder {}.".format(
+            Path(done["singles"]["folder"]).name))
+        self.assertEqual(([Path(name).name for name in self.files()], self.working()), (["A-9 - Schedules.pdf"], []))
+        self.assertEqual([each["note"] for each in self.heard("export_file")], ["", "Stopped before this file.", "Stopped before this file.", ""], "and where the first one is now")
         self.assertEqual(self.window.stop(), {"stopping": False})
 
     def test_a_stop_while_the_page_reads_which_file_is_next(self) -> None:
@@ -991,7 +1149,7 @@ class StoppingTests(ExportCase):
             self.window.stop()
             self.window.idle()
             done = self.heard("export_finished")[0]
-            self.assertEqual((done["status"], done["sentence"]), ("done", "2 files exported. The combined PDF has all sheets."))
+            self.assertEqual((done["status"], done["sentence"].startswith("2 files exported. The combined PDF has all sheets.")), ("done", True))
 
     def test_closing_stops_it_first(self) -> None:
         args = types.SimpleNamespace(Cancel=False)
@@ -1061,12 +1219,16 @@ class AfterwardsTests(ExportCase):
             self.assertIn(words, text)
         self.assertLess(text.index("Failed"), text.index("\r\nExported\r\n"))
 
-    def test_the_report_says_which_are_deleted(self) -> None:
-        done = self.export("A-9", combine=True, delete_singles=True)
+    def test_the_report_says_which_are_only_in_the_combined_one(self) -> None:
+        done = self.export("A-9", combine=True, only_combined=True)
         story, table = [Path(path).read_text(encoding="utf-8-sig") for path in done["reports"]]
-        self.assertIn("Exported, and deleted because the combined PDF has them\n\n  A-9 - Schedules.pdf".replace("\n\n", "\n"), story.replace("\r\n", "\n"))
-        self.assertIn('"exported, then deleted"', table)
+        self.assertIn("Only in the combined PDF\n  A-9 - Schedules.pdf", story)
+        self.assertEqual([(row["Result"], row["File"]) for row in csv.DictReader(io.StringIO(table))], [("only in the combined PDF", ""), ("exported", str(self.out / "Issue" / "Tower Combined.pdf"))])
         self.assertEqual(story.count("  A-9 - Schedules.pdf"), 1)
+
+    def test_how_large_files_are(self) -> None:
+        words = self.script.runs.size_words
+        self.assertEqual([words(size) for size in (0, 1500, 1024 ** 2, 120.4 * 1024 ** 2, 2.25 * 1024 ** 3)], ["1 KB", "1 KB", "1 MB", "120 MB", "2.2 GB"])
 
     def test_a_report_never_takes_the_place_of_another(self) -> None:
         with mock.patch.object(self.script.writer, "time", types.SimpleNamespace(strftime=lambda form: "now")):
@@ -1101,10 +1263,29 @@ class FreezeTests(ExportCase):
         window.execute(self.choices("A-10", number, formats=[form], **choices))
         window.idle(3)              # up to the moment before Revit gets the sheet
         # What stands in a "finally" isn't done either when the process ends.
-        with mock.patch.object(self.script.records.Records, "end", lambda records: None), mock.patch.object(self.script.files, "put_away", lambda path, since=None: ""), self.assertRaises(Ended):
+        with mock.patch.object(self.script.records.Records, "end", lambda records: None), mock.patch.object(self.script.files, "put_away", lambda path: ""), self.assertRaises(Ended):
             window.idle()
         self.doc.trouble = {}
-        return json.loads(Path(self.script.records.FOLDER, "note-99.json").read_text(encoding="utf-8"))
+        return self.script.records._read(str(Path(self.script.records.FOLDER, "note-99.json")))
+
+    def ended(self, *numbers: str, at: str, **choices) -> None:
+        """Revit's process ends while files take their places, when one of them is to go to a path that ends with ``at``. That one has gone."""
+        class Ended(BaseException):
+            pass
+        window, files = self.open(), self.script.files
+        window.records = self.script.records.Records((99, "1"), window.key)
+        window.plan(self.choices(*numbers, **choices))
+        self.assertTrue(window.execute(self.choices(*numbers, **choices))["started"])
+        move = files.File.Move
+
+        def until(path, place):
+            move(path, place)
+            if place.endswith(at):
+                raise Ended()
+        records = self.script.records.Records
+        with mock.patch.object(files.File, "Move", staticmethod(until)), mock.patch.object(records, "end", lambda _: None), mock.patch.object(files, "put_away", lambda path: ""), mock.patch.object(
+                files, "delete_set", lambda path: ""), self.assertRaises(Ended):
+            window.idle()
 
     def journal(self, *lines: str) -> None:
         folder = Path(self.script.records.JOURNALS.format("2026"))
@@ -1115,7 +1296,7 @@ class FreezeTests(ExportCase):
         seen = []
 
         def look(doc, options):
-            seen.append(json.loads(Path(self.script.records.FOLDER, "note-4242.json").read_text(encoding="utf-8")))
+            seen.append(self.script.records._read(str(Path(self.script.records.FOLDER, "note-4242.json"))))
         self.doc.trouble = {("A-201", "pdf"): look}
         self.export("A-201", raster=[self.id("A-201")])
         note = seen[0]
@@ -1163,46 +1344,119 @@ class FreezeTests(ExportCase):
             told = self.open().init_data()["unfinished"]
             self.assertEqual((len(told), told[0]["raster"], target.read_text(), self.working()), (1, form == "pdf", content, []))
 
-    def test_a_file_that_came_after_the_freeze_stays(self) -> None:
-        note = self.freeze("A-201", "dwg")
-        target = self.out / "Issue" / "A-201 - Lobby Elevations.dwg"
-        target.write_text("made by hand since then")
-        kept = Path(note["working"][0], "~before A-201 - Lobby Elevations.dwg")
-        kept.write_text("issued")
-        told = self.open().init_data()["unfinished"][0]
-        self.assertEqual((target.read_text(), kept.read_text()), ("made by hand since then", "issued"), "nobody can tell which one is wanted")
-        self.assertEqual(told["more"][0], "A file from before is still in {}, because there is another one in its place now.".format(kept.parent))
-        self.assertIn(told["more"][0], Path(told["report"]).read_text(encoding="utf-8"))
-        self.assertEqual(self.open().init_data()["unfinished"], [], "it is said once")
+    def test_a_pdf_that_was_on_its_way_is_told_and_not_moved(self) -> None:
+        issue = self.out / "Issue"
+        issue.mkdir()
+        (issue / "A-9 - Schedules.pdf").write_text("issued")
+        self.ended("A-9", at=time.strftime("%Y-%m-%d %H%M") + "\\A-9 - Schedules.pdf")
+        told, folder = self.open().init_data()["unfinished"], self.replaced_folders()[0]
+        self.assertEqual(told[0]["more"][:4], ["It ended while files were taking their places.", "Missing: A-9 - Schedules.pdf.",
+                                               "In {}, from before: A-9 - Schedules.pdf. Put them back by hand if you need them.".format(folder), "Files from before that it had replaced are in {}.".format(folder)])
+        self.assertIn(told[0]["more"][2], Path(told[0]["report"]).read_text(encoding="utf-8"))
+        self.assertEqual((self.files(), self.replaced(), self.working()), ([], {"A-9 - Schedules.pdf": "issued"}, []), "nothing is moved by itself")
+        (folder / "A-9 - Schedules.pdf").rename(issue / "A-9 - Schedules.pdf")
+        self.assertEqual(self.open().init_data()["unfinished"], [], "once")
+
+    def test_files_that_belong_together_and_are_half_done(self) -> None:
+        issue, name = self.out / "Issue", "A-201 - Lobby Elevations"
+        issue.mkdir()
+        for each in (name + ".dwg", name + "-Lobby 3D.dwg"):
+            (issue / each).write_bytes(small_dwg("issued"))
+        self.ended("A-201", at="Issue\\" + name + "-Lobby 3D.dwg", formats=["dwg"], one_dwg=False)
+        more = self.open().init_data()["unfinished"][0]["more"]
+        self.assertEqual(more[:5], ["It ended while files were taking their places.", "New already: {0}-Lobby - East.dwg, {0}-Lobby 3D.dwg.".format(name), "As before: {}.dwg.".format(name), "Missing: {}.pcp.".format(name),
+                                    "In {}, from before: {}-Lobby 3D.dwg. Put them back by hand if you need them.".format(self.replaced_folders()[0], name)])
+
+    def test_new_files_without_the_dwg_that_they_are_for(self) -> None:
+        self.ended("A-201", at="Issue\\A-201 - Lobby Elevations-Lobby 3D.dwg", formats=["dwg"], one_dwg=False)
+        self.assertEqual(self.open().init_data()["unfinished"][0]["more"][2], "Missing: A-201 - Lobby Elevations.pcp, A-201 - Lobby Elevations.dwg.")
+
+    def test_files_that_have_all_arrived_are_no_news(self) -> None:
+        issue = self.out / "Issue"
+        issue.mkdir()
+        (issue / "A-9 - Schedules.pdf").write_text("issued")
+        self.ended("A-9", at="Issue\\A-9 - Schedules.pdf")
+        self.assertEqual(self.open().init_data()["unfinished"][0]["more"], ["Files from before that it had replaced are in {}.".format(self.replaced_folders()[0]), "The sheet is set to raster now."])
+
+    def test_the_combined_one_on_its_way(self) -> None:
+        issue = self.out / "Issue"
+        issue.mkdir()
+        (issue / "Tower Combined.pdf").write_text("issued")
+        self.ended("A-9", at="\\Tower Combined.pdf", combine=True, only_combined=True)
+        self.assertEqual(([name for name in self.files() if ".fw-" not in name], self.replaced()), ([], {"Tower Combined.pdf": "issued"}))
+        told = self.open().init_data()["unfinished"]
+        self.assertRegex(told[0]["sentence"], "^Revit froze or closed while the combined PDF was finished, on 20[0-9-]+ [0-9:]+\\.$")
+        self.assertEqual((told[0]["sheet"], told[0]["raster"], told[0]["more"][1]), ("", False, "Missing: Tower Combined.pdf."))
+        singles = next(Path(self.script.records.FOLDER).glob("singles-*"))
+        self.assertEqual(told[0]["more"][-1], "The single PDFs that were done are in {}, for a week.".format(singles))
+        self.assertTrue((singles / "A-9 - Schedules.pdf").exists())
+        self.assertNotIn("Views on the sheet", Path(told[0]["report"]).read_text(encoding="utf-8"))
+        self.assertEqual((self.working(), self.script.records.Records((1, "1"), self.window.key).froze()), ([], {}), "it was at no sheet")
+
+    def test_between_two_files(self) -> None:
+        issue = self.out / "Issue"
+        issue.mkdir()
+        (issue / "A-9 - Schedules.pdf").write_text("issued")
+        window = self.open()
+        window.records = self.script.records.Records((99, "1"), window.key)
+        window.plan(self.choices("A-9", "A-10"))
+        window.execute(self.choices("A-9", "A-10"))
+        window.idle(2)
+        told = self.open().init_data()["unfinished"]
+        self.assertRegex(told[0]["sentence"], "^Revit closed between two files of an export, on ")
+        self.assertEqual(told[0]["more"], ["Files from before that it had replaced are in {}.".format(self.replaced_folders()[0])])
+
+    def test_what_couldnt_go_back_is_still_known_after_a_freeze(self) -> None:
+        issue, move = self.out / "Issue", self.script.files.File.Move
+        issue.mkdir()
+        (issue / "A-10 - Details.pdf").write_text("issued")
+
+        def lost(path, place):
+            if place.endswith("Issue\\A-10 - Details.pdf"):
+                raise OSError(5, "The network path was not found")
+            move(path, place)
+        with mock.patch.object(self.script.files.File, "Move", staticmethod(lost)):
+            self.freeze("A-201", "pdf")
+        self.assertIn("A-10 - Details.pdf can't be put in its place. The network path was not found. In {} now, from before: A-10 - Details.pdf.".format(self.replaced_folders()[0]),
+                      self.open().init_data()["unfinished"][0]["more"])
+
+    def test_a_note_that_was_cut_off(self) -> None:
+        self.freeze("A-201", "pdf")
+        path = Path(self.script.records.FOLDER, "note-99.json")
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write('{"begun": 17')
+        self.assertEqual(self.open().init_data()["unfinished"][0]["number"], "A-201", "what was written before that counts")
 
     def test_what_isnt_from_the_export_stays(self) -> None:
         note = self.freeze("A-201", "dwg")
-        theirs = Path(note["working"][0], "theirs.dwg")
+        theirs, made = Path(note["working"][0], "theirs.dwg"), Path(note["working"][0]).stat()
         theirs.write_text("moved here by hand")
-        os.utime(theirs, (note["begun"] - 3600, note["begun"] - 3600))
+        os.utime(theirs, (made.st_ctime - 30, made.st_ctime - 30))
         self.open().init_data()
-        self.assertTrue(theirs.exists())
-        os.utime(theirs, (note["begun"] - 30, note["begun"] - 30))
+        self.assertTrue(theirs.exists(), "it is older than the folder, by the clock of the same server")
+        theirs.unlink()
+        Path(note["working"][0], "ours.dwg").write_text("half")
         self.open().init_data()
-        self.assertEqual(self.working(), [], "the clock of a server can be behind a little")
+        self.assertEqual(self.working(), [])
 
-    def test_one_that_was_on_its_way_comes_back(self) -> None:
-        note = self.freeze("A-201", "dwg")
-        Path(note["working"][0], "~before A-201 - Lobby Elevations.dwg").write_text("issued")
-        Path(note["working"][0], "~before A-201 - Lobby Elevations.pcp").write_text("issued, too")
-        self.assertEqual(self.open().init_data()["unfinished"][0]["more"], ["CAD that may be on it: Base Building.dwg."], "nothing is left to say about them")
-        self.assertEqual((self.out / "Issue" / "A-201 - Lobby Elevations.pcp").read_text(), "issued, too")
-        self.assertEqual(((self.out / "Issue" / "A-201 - Lobby Elevations.dwg").read_text(), self.working()), ("issued", []))
-
-    def test_what_cant_be_put_right_now_is_tried_again(self) -> None:
-        note = self.freeze("A-201", "dwg")
-        Path(note["working"][0], "~before A-201 - Lobby Elevations.dwg").write_text("issued")
-        with mock.patch.object(self.script.files, "put_back", mock.Mock(side_effect=OSError(53, "The network path was not found"))):
-            self.assertEqual(len(self.open().init_data()["unfinished"]), 1)
+    def test_a_folder_that_cant_be_reached_now_is_looked_at_again(self) -> None:
+        issue = self.out / "Issue"
+        issue.mkdir()
+        (issue / "A-9 - Schedules.pdf").write_text("issued")
+        self.ended("A-9", at=time.strftime("%Y-%m-%d %H%M") + "\\A-9 - Schedules.pdf")
+        with mock.patch.object(self.script.files.File, "GetAttributes", staticmethod(mock.Mock(side_effect=OSError(53, "The network path was not found")))):
+            more = self.open().init_data()["unfinished"][0]["more"]
+            self.assertEqual(more[0], "Nobody can tell now what became of A-9 - Schedules.pdf, because the folder can't be reached. If one from before is missing, look in {}.".format(self.replaced_folders()[0]))
             self.assertEqual(self.open().init_data()["unfinished"], [], "it is only said once")
         self.assertEqual(len(self.working()), 1)
-        self.assertEqual(self.open().init_data()["unfinished"], [])
-        self.assertEqual(((self.out / "Issue" / "A-201 - Lobby Elevations.dwg").read_text(), self.working()), ("issued", []))
+        self.assertEqual(self.open().init_data()["unfinished"][0]["more"][1], "Missing: A-9 - Schedules.pdf.", "and what is so is said when it is known")
+        self.assertEqual((self.open().init_data()["unfinished"], self.working()), ([], []))
+
+    def test_it_is_told_also_when_nothing_can_be_written_about_it(self) -> None:
+        self.freeze("A-201", "pdf")
+        with mock.patch.object(self.script.records, "_write", mock.Mock(side_effect=OSError(28, "No space left"))), mock.patch.object(self.script.records, "journal_end", mock.Mock(side_effect=OSError(5, "no"))):
+            told = self.open().init_data()["unfinished"]
+        self.assertEqual((told[0]["number"], told[0]["report"], told[0]["lines"]), ("A-201", "", []))
 
     def test_a_revit_that_still_runs_isnt_frozen(self) -> None:
         self.freeze("A-201", "pdf")

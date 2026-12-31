@@ -2,7 +2,8 @@
 """Sheet Export: what is left to go by when a sheet freezes Revit.
 
 A sheet that freezes Revit in the middle of an export never gives control back, so nothing can be written then. What is known of a file is therefore written down before Revit gets it, and thrown away when
-it is done. The next time that the window opens in this project, a note that a Revit left behind that is gone becomes a report: which sheet it was, what is on it, and how Revit's journal ends.
+it is done. The next time that the window opens in this project, a note that a Revit left behind that is gone becomes a report: which sheet it was, what is on it, how Revit's journal ends, and where files are
+that were on their way to their places. Nothing is moved then: nobody can tell what somebody has done in the folder since.
 """
 from __future__ import absolute_import, division, print_function
 import io
@@ -37,13 +38,19 @@ def _write(path, text, mode="w"):
 
 
 def _read(path):
-    """What a note says, or None when it can't be read."""
+    """What a note says, or None when it can't be read. Each line of it says all that was known then, and the last whole one counts: Revit can have ended in the middle of a line."""
     try:
-        with io.open(path, "r", encoding="utf-8") as stream:
-            found = json.loads(stream.read())
-        return found if isinstance(found, dict) and isinstance(found.get("begun"), (int, float)) else None
+        with io.open(path, "r", encoding="utf-8", errors="replace") as stream:
+            lines = stream.read().splitlines()
     except Exception:
         return None
+    for line in reversed(lines):
+        try:
+            found = json.loads(line)
+        except ValueError:
+            continue
+        return found if isinstance(found, dict) and isinstance(found.get("begun"), (int, float)) else None
+    return None
 
 
 def _empty(path):
@@ -58,7 +65,7 @@ class Records(object):
     """The notes of one Revit, about one project. ``process`` is (its number, when it was started), or (0, "") when nobody knows: then nothing is written down."""
 
     def __init__(self, process, project):
-        self.process, self.project, self.note = tuple(process), project, None
+        self.process, self.project, self.note, self.run = tuple(process), project, None, {}
 
     def _path(self):
         return os.path.join(FOLDER, "note-{}.json".format(self.process[0]))
@@ -66,17 +73,22 @@ class Records(object):
     def begin(self, **facts):
         """Before Revit gets a file: what is known of it at once. ``add`` more to it as it is found out."""
         self.note = dict(facts, project=self.project, process=self.process[0], started=self.process[1], begun=time.time(), when=time.strftime("%Y-%m-%d %H:%M"))
-        self._keep()
+        self._keep("w")
 
     def add(self, **facts):
         if self.note is not None:
             self.note.update(facts)
-            self._keep()
+            self._keep("a")
 
-    def _keep(self):
+    def tell(self, **facts):
+        """What counts until the run is over, whichever file it is at: "replaced": the folder for files from before, "singles": that of single PDFs on this computer, "troubles": [sentences]."""
+        self.run.update(facts)
+        self.add()
+
+    def _keep(self, mode):
         if self.process[0]:
             try:
-                _write(self._path(), json.dumps(self.note, sort_keys=True, ensure_ascii=False))
+                _write(self._path(), json.dumps(dict(self.note, run=self.run), sort_keys=True, ensure_ascii=False) + "\n", mode)
             except Exception as error:
                 log(u"Sheet Export: a note can't be written: {}", error)
 
@@ -85,10 +97,27 @@ class Records(object):
         """Where the combined PDF is made: on this computer, because a server would get each page of it twice."""
         return files.new_set(FOLDER)
 
+    @staticmethod
+    def new_singles():
+        """The same for single PDFs that nobody wants to have when there is the combined one."""
+        return files.new_singles(FOLDER)
+
     def end(self):
-        if self.note is not None and self.process[0]:
+        """A file is done. When something of the run has to be found again, a note of that stays until ``finish``."""
+        note, self.note = self.note, None
+        if note is None or not self.process[0]:
+            return
+        if self.run:
+            self.begin(title=note.get("title"), year=note.get("year"), reports=note.get("reports"), between=True)
+            self.note = None
+        else:
             _empty(self._path())
-        self.note = None
+
+    def finish(self):
+        """The run is over, and its report says all."""
+        self.note, self.run = None, {}
+        if self.process[0] and os.path.isfile(self._path()):
+            _empty(self._path())
 
     # -- the next time
 
@@ -108,50 +137,34 @@ class Records(object):
         return found
 
     def unfinished(self, is_running):
-        """What a frozen or closed Revit didn't finish in this project, the newest first: [``summary`` with "report": the path of its report, or ""]. Each is said once. A note stays for as long as its working
-        folders can't be put away."""
+        """What a frozen or closed Revit didn't finish in this project, the newest first: [``summary`` with "report": the path of its report, or ""]. Each is said once, and again when something else has become of its
+        files. A note stays for as long as that isn't certain, or its working folders can't be put away."""
         found = []
         for path, note in self.left_behind(is_running):
-            left, kept = self._put_right(note)
-            if note.get("told"):
-                if not left:
-                    _empty(path)
-                continue
-            try:
-                made = summary(note, journal_end(note), kept)
-                made["report"] = _report(note, made)
-                _write(os.path.join(FOLDER, HISTORY), json.dumps(dict((key, note.get(key)) for key in ("project", "sheet", "format", "how", "when", "begun")), sort_keys=True, ensure_ascii=False) + "\n", "a")
+            (said, sure), left, told = _tried(lambda: whereabouts(note.get("moves") or []), ([], True)), self._put_away(note), note.get("told")
+            made = _tried(lambda: summary(note, _tried(lambda: journal_end(note), ("", [])), said), None) if told is None or said and said != told else None
+            if made is not None:
+                made["report"] = _tried(lambda: _report(note, made), "")
                 found.append((note["begun"], made))
-            except Exception as error:
-                log(u"Sheet Export: a note can't be used: {}", error)
-            if left:
-                self._keep_told(path, note)
+            if told is None and note.get("sheet"):
+                _tried(lambda: _write(os.path.join(FOLDER, HISTORY), json.dumps(dict((key, note.get(key)) for key in ("project", "sheet", "format", "how", "when", "begun")), sort_keys=True, ensure_ascii=False)
+                                      + "\n", "a"), None)
+            if left or not sure:
+                _tried(lambda: _write(path, json.dumps(dict(note, told=said), sort_keys=True, ensure_ascii=False) + "\n"), None)
             else:
                 _empty(path)
         return [made for _, made in sorted(found, key=lambda each: each[0], reverse=True)]
 
     @staticmethod
-    def _keep_told(path, note):
-        try:
-            _write(path, json.dumps(dict(note, told=True), sort_keys=True, ensure_ascii=False))
-        except Exception as error:
-            log(u"Sheet Export: a note can't be kept: {}", error)
-
-    @staticmethod
-    def _put_right(note):
-        """Put the working folders away that the frozen Revit left. Returns (those that are still there, those of them with a file from before). One is only in there when another one was taking its place at
-        that very moment. It goes back when nothing is there. Otherwise nobody can tell which of the two is wanted, so both stay."""
-        left, kept = [], []
+    def _put_away(note):
+        """Delete the working folders that the frozen Revit left. Only what Revit wrote is in there. Returns those that are still there."""
+        left = []
         for working in note.get("working") or []:
-            try:
-                kept += [working] if files.put_back(working) else []
-                why = files.put_away(working, note["begun"] - CLOCKS)
-            except Exception as error:
-                why = files.first_line(error)
+            why = _tried(lambda: files.put_away(working, False), u"it is none of the tool's")
             if why:
                 log(u"Sheet Export: {} is still there: {}", working, why)
                 left.append(working)
-        return left, kept
+        return left
 
     def froze(self):
         """{id of a sheet: [{"format", "how", "when"}], the newest first} of what froze Revit in this project before."""
@@ -176,12 +189,50 @@ class Records(object):
         return dict((sheet, times) for sheet, times in found.items() if times)
 
 
+def _tried(work, otherwise):
+    """What ``work`` returns, or something else when it can't: what is left to say is said all the same."""
+    try:
+        return work()
+    except Exception as error:
+        log(u"Sheet Export: a note can't be used: {}", error)
+        return otherwise
+
+
 # -- the report ----------------------------------------------------------------------------------------
+
+def whereabouts(moves):
+    """What became of files that were on their way to their places: ([sentences], whether nothing about it is uncertain). ``moves`` are what files.put says before it begins. [] when all of them are there, or none
+    of them went."""
+    new, old, gone, away, unknown, lost = [], [], [], [], [], False
+    for place, kept, _, before in moves:
+        name = os.path.basename(place)
+        try:
+            now, is_away = files.version_of(place), bool(kept) and files.version_of(kept) is not None
+        except Exception as error:
+            unknown.append(name)
+            log(u"Sheet Export: nobody can tell what became of {}: {}", place, error)
+            continue
+        away += [name] if is_away else []
+        if now is None:
+            gone.append(name)
+            lost = lost or before is not None
+        else:
+            (old if before is not None and list(now) == list(before) else new).append(name)
+    said = []
+    if lost or new and (gone or old) or away and old:
+        said = [u"It ended while files were taking their places."] + ([u"New already: {}.".format(u", ".join(new))] if new else []) + ([u"As before: {}.".format(u", ".join(old))] if old else []) + (
+            [u"Missing: {}.".format(u", ".join(gone))] if gone else [])
+        said += [u"In {}, from before: {}. Put them back by hand if you need them.".format(os.path.dirname([kept for _, kept, _, _ in moves if kept][0]), u", ".join(away))] if away else []
+    if unknown:
+        said.append(u"Nobody can tell now what became of {}, because the folder can't be reached.".format(u", ".join(unknown)) + (
+            u" If one from before is missing, look in {}.".format(os.path.dirname([kept for _, kept, _, _ in moves if kept][0])) if any(kept for _, kept, _, _ in moves) else u""))
+    return said, not unknown
+
 
 def journal_end(note):
     """(path, [the last lines]) of the Revit journal that stops at this sheet, or ("", []). A frozen Revit stops writing, so it was last written after the export began, and names the sheet."""
     marker, folder, found = u"Export Range = [{}]".format(note.get("sheet", "")), JOURNALS.format(note.get("year", "")), []
-    for name in os.listdir(folder) if os.path.isdir(folder) else []:
+    for name in os.listdir(folder) if note.get("sheet") and os.path.isdir(folder) else []:
         path = os.path.join(folder, name)
         try:
             if name.lower().startswith("journal.") and name.lower().endswith(".txt") and os.path.getmtime(path) >= note["begun"] - CLOCKS:
@@ -201,13 +252,18 @@ def journal_end(note):
     return "", []
 
 
-def summary(note, journal, kept=()):
-    """{"sheet": its id, "number", "format", "how", "sentence", "more": [sentences], "raster": whether a picture instead of lines would leave out the step that froze}. ``kept`` are working folders with a file
-    from before."""
+def summary(note, journal, said=()):
+    """{"sheet": its id, or "" when it was at none, "number", "format", "how", "sentence", "more": [sentences], "raster": whether a picture instead of lines would leave out the step that froze}. ``said`` is what
+    ``whereabouts`` says."""
     path, lines = journal
     form, how = note.get("format") or "", note.get("how") or ""
     text, raster = u" ".join(lines).lower(), how == "vector"
-    more = [u"A file from before is still in {}, because there is another one in its place now.".format(folder) for folder in kept]
+    run = note.get("run") or {}
+    more = list(said) + list(run.get("troubles") or [])
+    if run.get("replaced"):
+        more.append(u"Files from before that it had replaced are in {}.".format(run["replaced"]))
+    if run.get("singles"):
+        more.append(u"The single PDFs that were done are in {}, for a week.".format(run["singles"]))
     if raster and ("facet" in text or "triangulation" in text):
         more.append(u"Revit's journal stops while it worked out the geometry of the sheet, which it doesn't do for a raster PDF.")
     if raster:
@@ -216,20 +272,23 @@ def summary(note, journal, kept=()):
     if cad:
         more.append(u"CAD that may be on it: {}.".format(u", ".join(cad)))
     return {"sheet": note.get("sheet", ""), "number": note.get("number", ""), "format": form, "how": how, "raster": raster, "more": more,
-            "sentence": u"Revit froze or closed while it exported {} as {}{}, on {}.".format(note.get("number", "?"), form.upper(), u" ({})".format(how) if how else u"", note.get("when", "?")),
+            "sentence": u"Revit closed between two files of an export, on {}.".format(note.get("when", "?")) if note.get("between") else u"Revit froze or closed while the combined PDF was finished, on {}.".format(
+                note.get("when", "?")) if note.get("combined") else u"Revit froze or closed while it exported {} as {}{}, on {}.".format(
+                note.get("number", "?"), form.upper(), u" ({})".format(how) if how else u"", note.get("when", "?")),
             "journal": path, "lines": lines}
 
 
 def _report(note, made):
     """Write the report beside those of that run, or else into this computer's folder of the tool. Returns its path, or ""."""
-    lines = [u"Sheet Export: an export that did not finish", u"", made["sentence"]] + made["more"] + [
-        u"", u"Project: {}".format(note.get("title", "")), u"Revit: {}".format(note.get("year", "")), u"Sheet: {} - {}".format(note.get("number", ""), note.get("name", "")),
-        u"File: {}".format(note.get("path", "")), u"It was file {} of {}.".format(note.get("index", "?"), note.get("of", "?")), u"", u"Views on the sheet:"]
-    lines += [u"  {}".format(each) for each in note.get("views") or [u"(not known)"]] + [u"", u"CAD that may be on it:"]
-    lines += [u"  {} in {}, {}".format(each.get("name", ""), each.get("view", ""), "linked" if each.get("linked") else "imported") for each in note.get("cad") or []] or [
-        u"  none" if note.get("looked") else u"  (not known)"]
+    lines = [u"Sheet Export: an export that did not finish", u"", made["sentence"]] + made["more"] + [u"", u"Project: {}".format(note.get("title", "")), u"Revit: {}".format(note.get("year", ""))]
+    lines += [u"File: {}".format(note["path"])] if note.get("path") else []
+    if note.get("sheet"):
+        lines += [u"Sheet: {} - {}".format(note.get("number", ""), note.get("name", "")), u"It was file {} of {}.".format(note.get("index", "?"), note.get("of", "?")), u"", u"Views on the sheet:"]
+        lines += [u"  {}".format(each) for each in note.get("views") or [u"(not known)"]] + [u"", u"CAD that may be on it:"]
+        lines += [u"  {} in {}, {}".format(each.get("name", ""), each.get("view", ""), "linked" if each.get("linked") else "imported") for each in note.get("cad") or []] or [
+            u"  none" if note.get("looked") else u"  (not known)"]
     lines += [u"", u"The end of Revit's journal: {}".format(made["journal"] or u"none that names this sheet")] + [u"  " + line for line in made["lines"]]
-    name = u"Sheet Export stopped {} {}.txt".format(re.sub(u"[<>:\"/\\\\|?*\x00-\x1f]+", "-", note.get("number") or "sheet"), re.sub("[^0-9]+", "-", note.get("when") or ""))
+    name = u"Sheet Export stopped {} {}.txt".format(re.sub(u"[<>:\"/\\\\|?*\x00-\x1f]+", "-", note.get("number") or "export"), re.sub("[^0-9]+", "-", note.get("when") or ""))
     for folder in (note.get("reports"), os.path.join(FOLDER, "reports")):
         try:
             if folder and (os.path.isdir(folder) or folder.startswith(FOLDER)):

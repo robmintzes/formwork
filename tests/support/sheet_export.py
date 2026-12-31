@@ -21,7 +21,7 @@ from tests.support import inplace_to_loadable, revit_export
 made: dict[str, Profile] = {}
 kept: list[tempfile.TemporaryDirectory] = []
 CHOICES = {"sheets": [], "set": "", "formats": ["pdf"], "folder": "", "template": "{Sheet Number} - {Sheet Name}", "pdf_setup": "", "dwg_setup": "", "one_dwg": True, "raster_all": False, "raster": [],
-           "combine": False, "combined_name": "Tower Combined", "delete_singles": False, "open_folder": False, "by_format": True, "typed": {}}
+           "combine": False, "combined_name": "Tower Combined", "only_combined": False, "open_folder": False, "by_format": True, "typed": {}}
 
 
 @functools.lru_cache(maxsize=None)
