@@ -18,6 +18,7 @@ from .log import log
 FIRM = {
 {{ firm }}
 }
+WHOSE = {{ whose }}
 FLOOR = "{floor}"               # in the name of a level, where the floor's own name goes
 NAMES = "finish_name", "slab_name"
 KEYS = NAMES + ("finish_head", "slab_head", "distance_parameter", "workset")
@@ -128,16 +129,16 @@ def read(doc):
         return Standards(dict(FIRM))
     said = _said(text)
     if not said:
-        return Standards(dict(FIRM), (), u"This project has names of its own, but they can't be read. The ones of {} are used.".format({{ whose }}))
+        return Standards(dict(FIRM), (), u"This project has names of its own, but they can't be read. The ones of {} are used.".format(WHOSE))
     if _is_newer(said):
-        return Standards(dict(FIRM), (), u"This project has names of its own that a newer version of this toolbar has saved. The ones of {} are used.".format({{ whose }}))
+        return Standards(dict(FIRM), (), u"This project has names of its own that a newer version of this toolbar has saved. The ones of {} are used.".format(WHOSE))
     kept = said.get("levels")
     own = dict((key, value.strip()) for key, value in (kept if isinstance(kept, dict) else {}).items() if key in KEYS and not problem(key, value))
     values = dict(FIRM, **own)
     wrong = problems(values)
     if wrong:                       # each is fine, and together they aren't
         log(u"standards: the project's names don't go together: {}", wrong)
-        return Standards(dict(FIRM), (), u"This project has names of its own, but they don't go together. The ones of {} are used.".format({{ whose }}))
+        return Standards(dict(FIRM), (), u"This project has names of its own, but they don't go together. The ones of {} are used.".format(WHOSE))
     return Standards(values, own)
 
 

@@ -1,0 +1,176 @@
+# -*- coding: utf-8 -*-
+"""Level tools: the levels, level heads, global parameters and plan views of a project, and the levels of the models that are linked to it. Nothing here writes."""
+from __future__ import absolute_import, division, print_function
+import clr
+
+from pyrevit import DB
+from System import Double
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+import {{ ns }}_levels_plan as plan
+
+__author__ = {{ author_literal }}
+
+PLANS = "FloorPlan", "CeilingPlan", "AreaPlan", "EngineeringPlan"
+
+
+def name_of(kind):
+    """The name of a type. IronPython hides it behind the one of its class."""
+    return DB.Element.Name.GetValue(kind)
+
+
+# -- lengths -------------------------------------------------------------------------------------------------
+
+class Lengths(object):
+    """As the project writes them."""
+
+    def __init__(self, doc):
+        self.units = doc.GetUnits()
+
+    def text(self, feet, for_editing=False):
+        return DB.UnitFormatUtils.Format(self.units, DB.SpecTypeId.Length, feet, for_editing)
+
+    def read(self, text):
+        """Feet, or None when it is no length."""
+        value = clr.Reference[Double]()
+        if not (text or "").strip() or not DB.UnitFormatUtils.TryParse(self.units, DB.SpecTypeId.Length, text.strip(), value):
+            return None
+        feet = float(value.Value)
+        return feet if abs(feet) < 1e6 else None            # which also leaves out what isn't a number
+
+
+# -- levels ----------------------------------------------------------------------------------------------------
+
+def levels_of(doc):
+    """[plan.Level], from below."""
+    found = []
+    for level in DB.FilteredElementCollector(doc).OfClass(DB.Level):
+        links = [eid_int(key) for key in level.GetMonitoredLinkElementIds()] if level.IsMonitoringLinkElement() else []
+        found.append(plan.Level(eid_int(level.Id), level.Name, level.ProjectElevation, links, eid_int(level.GetTypeId())))
+    return sorted(found, key=lambda each: (each.z, each.name))
+
+
+def loaded_links(doc):
+    """[(the instance of a link, the project in it)]"""
+    found = [(link, link.GetLinkDocument()) for link in DB.FilteredElementCollector(doc).OfClass(DB.RevitLinkInstance)]
+    return [(link, source) for link, source in found if source is not None]
+
+
+def height_here(link, level):
+    """How high a linked model's level is in this project."""
+    return link.GetTotalTransform().OfPoint(DB.XYZ(0, 0, level.ProjectElevation)).Z
+
+
+def is_upright(link):
+    """Whether a link stands as this project does. The levels of one that is tilted would come in slanted, which Revit refuses."""
+    return abs(link.GetTotalTransform().BasisZ.Z - 1.0) < 1e-9
+
+
+def linked_levels(doc, only_upright=False):
+    """[plan.Linked] of the linked models that are loaded."""
+    return [plan.Linked(eid_int(link.Id), eid_int(level.Id), level.Name, height_here(link, level)) for link, source in loaded_links(doc) if not only_upright or is_upright(link)
+            for level in DB.FilteredElementCollector(source).OfClass(DB.Level)]
+
+
+# -- level heads -----------------------------------------------------------------------------------------------
+
+def base_of(kind):
+    """From where a level type measures, as Revit's number for it, or None."""
+    parameter = kind.get_Parameter(DB.BuiltInParameter.LEVEL_RELATIVE_BASE_TYPE) if kind is not None else None
+    return parameter.AsInteger() if parameter is not None else None
+
+
+def heads_of(doc):
+    """[(id, name, elevation base)] of the level types."""
+    return [(eid_int(kind.Id), name_of(kind), base_of(kind)) for kind in DB.FilteredElementCollector(doc).OfClass(DB.LevelType)]
+
+
+# -- the distance ----------------------------------------------------------------------------------------------
+
+def parameters_of(doc):
+    """{name: (its id, feet)} of the global parameters that are lengths, and more than nothing."""
+    found = {}
+    if not DB.GlobalParametersManager.AreGlobalParametersAllowed(doc):
+        return found
+    for key in DB.GlobalParametersManager.GetAllGlobalParameters(doc):
+        parameter = doc.GetElement(key)
+        if parameter is not None and parameter.GetDefinition().GetDataType() == DB.SpecTypeId.Length:
+            feet = parameter.GetValue().Value
+            if 0 < feet <= plan.MOST:
+                found[parameter.Name] = eid_int(key), feet
+    return found
+
+
+def why_no_parameter(doc, name):
+    """Why the global parameter with that name can't say the distance, when there is one, or ""."""
+    if not DB.GlobalParametersManager.AreGlobalParametersAllowed(doc):
+        return u""
+    key = DB.GlobalParametersManager.FindByName(doc, name)
+    if key == DB.ElementId.InvalidElementId or name in parameters_of(doc):
+        return u""
+    if doc.GetElement(key).GetDefinition().GetDataType() != DB.SpecTypeId.Length:
+        return u"The global parameter {} is not a length.".format(name)
+    return u"The global parameter {} is not a distance that a floor can have.".format(name)
+
+
+# -- worksets --------------------------------------------------------------------------------------------------
+
+def workset_named(doc, name):
+    """(the id of a workset, who is editing it or ""), or (None, "") when there is none with that name."""
+    if not doc.IsWorkshared:
+        return None, u""
+    for workset in DB.FilteredWorksetCollector(doc).OfKind(DB.WorksetKind.UserWorkset):
+        if workset.Name == name:
+            return workset.Id, held_by(workset)
+    return None, u""
+
+
+def held_by(workset):
+    """Who else is editing a workset, or ""."""
+    return u"" if workset.IsEditable else (workset.Owner or u"").strip()
+
+
+# -- plan views ------------------------------------------------------------------------------------------------
+
+def plan_views(doc):
+    """[(id, name, kind, id of its level, whether it can be renamed, id of its area scheme or None)]"""
+    kinds, found = [getattr(DB.ViewType, name) for name in PLANS], []
+    for view in DB.FilteredElementCollector(doc).OfClass(DB.ViewPlan):
+        if view.ViewType in kinds:
+            level = view.GenLevel
+            scheme = view.AreaScheme if view.ViewType == DB.ViewType.AreaPlan else None
+            is_free = not view.IsTemplate and view.GetPrimaryViewId() == DB.ElementId.InvalidElementId
+            found.append((eid_int(view.Id), view.Name, "{}".format(view.ViewType), eid_int(level.Id) if level is not None else None, is_free, eid_int(scheme.Id) if scheme is not None else None))
+    return found
+
+
+# -- what is selected -------------------------------------------------------------------------------------------
+
+def picked_of(doc, references):
+    """[plan.Level or plan.Linked] of references to levels, each once, and in the order of their heights. Anything else is left out."""
+    found = {}
+    for reference in references:
+        element = doc.GetElement(reference.ElementId)
+        if isinstance(element, DB.Level):
+            found[None, eid_int(element.Id)] = None
+        elif isinstance(element, DB.RevitLinkInstance) and reference.LinkedElementId != DB.ElementId.InvalidElementId:
+            found[eid_int(element.Id), eid_int(reference.LinkedElementId)] = None
+    here = [level for level in levels_of(doc) if (None, level.id) in found]
+    there = [level for level in linked_levels(doc) if (level.link, level.id) in found]
+    return sorted(here + there, key=lambda each: (each.z, each.name))
+
+
+def side_of(view, levels):
+    """A point beside the ends of a level in a view, for the dimension between two: [levels], of which the first counts that is drawn there. None when none is."""
+    for level in levels:
+        try:
+            curves = level.GetCurvesInView(DB.DatumExtentType.ViewSpecific, view)
+        except Exception as error:
+            log(u"Level tools: {} isn't drawn in this view: {}", level.Name, error)
+            continue
+        ends = [curve.GetEndPoint(end) for curve in curves for end in (0, 1)]
+        if ends:
+            right, forward = view.RightDirection, view.ViewDirection
+            point = max(ends, key=lambda each: each.DotProduct(right)).Add(right.Multiply(5.0))
+            return point.Subtract(forward.Multiply(point.Subtract(view.Origin).DotProduct(forward)))            # onto the view's own plane, at the same height
+    return None

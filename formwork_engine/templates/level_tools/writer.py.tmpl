@@ -1,0 +1,321 @@
+# -*- coding: utf-8 -*-
+"""Level tools: making and renaming levels.
+
+All of it is one step in Undo. Each floor has a transaction of its own, so that one that Revit refuses costs the others nothing. An existing level never moves: the heights are read again when all is done, and
+everything is taken back when one isn't where it was.
+"""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+from System.Collections.Generic import List
+from {{ package }}.changes import Refused, Unsure, in_one_step, in_part, in_transaction, refused
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+import {{ ns }}_levels_reader as reader
+from {{ ns }}_levels_names import FINISH, SLAB, other
+
+__author__ = {{ author_literal }}
+
+SAME = 1e-6             # feet. A level that Revit has moved by more isn't where it was
+
+
+class Setup(object):
+    """What counts for all floors: ``heads`` are {role: (id of a level type or None)}, ``distance`` is in feet, ``parameter`` is the name of the global parameter that says it, or "" for one that was typed, ``makes``
+    whether that parameter is still to be made, and ``workset`` the name of the one for levels."""
+
+    def __init__(self, view, heads, distance, parameter, makes, workset):
+        self.view, self.heads, self.distance, self.parameter, self.makes, self.workset = view, heads, distance, parameter, makes, workset
+
+
+class KeepTheProjects(DB.IDuplicateTypeNamesHandler):
+    """A level head that both projects have stays this one's, without a question."""
+
+    def OnDuplicateTypeNamesFound(self, args):
+        return DB.DuplicateTypeAction.UseDestinationTypes
+
+
+# -- who has what ----------------------------------------------------------------------------------------------
+
+def borrow(doc, ids):
+    """{id: why it can't be changed now}. In a workshared project, all of them are borrowed first, and at once: Revit would take a whole transaction back for one that somebody else has. Raises Refused when the central
+    model doesn't answer."""
+    if not doc.IsWorkshared or not ids:
+        return {}
+    wanted = List[DB.ElementId]([eid(key) for key in sorted(ids)])
+    try:
+        got = set(eid_int(key) for key in DB.WorksharingUtils.CheckoutElements(doc, wanted))
+    except Exception as error:
+        log(u"Level tools: the levels could not be borrowed: {}", error)
+        raise Refused(u"The central model doesn't answer, so nobody can tell who has these levels. Try again later.")
+    found = {}
+    for key in ids:
+        if key not in got:
+            owner = refused(lambda: DB.WorksharingUtils.GetWorksharingTooltipInfo(doc, eid(key)).Owner)[0]
+            found[key] = u"{} is editing it.".format(owner or u"Somebody else")
+        elif DB.WorksharingUtils.GetModelUpdatesStatus(doc, eid(key)) in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral):
+            found[key] = u"Somebody has changed it in the central model. Reload Latest first."
+    return found
+
+
+def _put_on(level, workset):
+    """Put a new level on a workset. What Revit doesn't let be written stays where it is."""
+    parameter = level.get_Parameter(DB.BuiltInParameter.ELEM_PARTITION_PARAM)
+    if parameter is not None and not parameter.IsReadOnly and parameter.AsInteger() != workset.IntegerValue:
+        parameter.Set(workset.IntegerValue)
+
+
+# -- one level -------------------------------------------------------------------------------------------------
+
+def _only(doc, keys):
+    levels = [each for each in [doc.GetElement(key) for key in keys] if isinstance(each, DB.Level)]
+    if len(levels) != 1:
+        raise Refused(u"Revit did not copy exactly one level.")
+    return levels[0]
+
+
+def _copy(doc, level, up, name):
+    """A copy of a level, ``up`` feet above it. It keeps its extents."""
+    made = _only(doc, DB.ElementTransformUtils.CopyElements(doc, List[DB.ElementId]([level.Id]), DB.XYZ(0, 0, up)))
+    made.Name = name
+    return made
+
+
+def _copy_linked(doc, linked, up, name, came):
+    """The same for a level in a linked model. The copy doesn't monitor it. The head of the original can come along: then its id is added to ``came``."""
+    link = doc.GetElement(eid(linked.link))
+    source = link.GetLinkDocument() if link is not None else None
+    level = source.GetElement(eid(linked.id)) if source is not None else None
+    if level is None:
+        raise Refused(u"The linked model with {} isn't loaded anymore.".format(linked.name))
+    if not reader.is_upright(link):
+        raise Refused(u"The linked model with {} is tilted, so its levels can't be copied.".format(linked.name))
+    before = set(kind for kind, _, _ in reader.heads_of(doc))
+    options = DB.CopyPasteOptions()
+    options.SetDuplicateTypeNamesHandler(KeepTheProjects())
+    place = DB.Transform.CreateTranslation(DB.XYZ(0, 0, up)).Multiply(link.GetTotalTransform())
+    made = _only(doc, DB.ElementTransformUtils.CopyElements(source, List[DB.ElementId]([level.Id]), doc, place, options))
+    made.Name = name
+    if eid_int(made.GetTypeId()) not in before:
+        came.append(made.GetTypeId())
+    return made
+
+
+def _put_away_heads(doc, done):
+    """Take the level heads out again that came along from a linked model, but for those that a level has."""
+    for key in done.came:
+        name = reader.name_of(doc.GetElement(key))
+        is_used = any(eid_int(level.GetTypeId()) == eid_int(key) for level in DB.FilteredElementCollector(doc).OfClass(DB.Level))
+        if is_used or refused(lambda: doc.Delete(key))[1]:
+            done.notes.append(u"The level head {} came along from the linked model.".format(name))
+
+
+def _give_head(level, kind):
+    """Give a level a head: whether it had another one."""
+    if kind is None or eid_int(level.GetTypeId()) == kind:
+        return False
+    level.ChangeTypeId(eid(kind))
+    return True
+
+
+def _tie(doc, view, upper, lower, parameter):
+    """A dimension between two new neighbors that has the global parameter as its label, so that they follow when it changes. Returns why there is none, or ""."""
+    point = reader.side_of(view, (upper, lower))
+    if point is None:
+        return u"They aren't tied to each other: neither is drawn in this view, so there is no place for the dimension."
+    line = DB.Line.CreateBound(DB.XYZ(point.X, point.Y, upper.ProjectElevation), DB.XYZ(point.X, point.Y, lower.ProjectElevation))
+    both = DB.ReferenceArray()
+    both.Append(upper.GetPlaneReference())
+    both.Append(lower.GetPlaneReference())
+
+    def tie():
+        dimension = doc.Create.NewDimension(view, line, both)
+        if dimension is None or not parameter.CanLabelDimension(dimension.Id):
+            raise Refused(u"Revit doesn't take {} as the label of the dimension between them.".format(parameter.Name))
+        parameter.LabelDimension(dimension.Id)
+    try:
+        in_part(doc, tie)
+        return u""
+    except Refused as reason:
+        return u"They aren't tied to each other. {}".format(reason)
+
+
+def _expect(level, z):
+    if abs(level.ProjectElevation - z) > SAME:
+        raise Refused(u"{} would not be at the height that it should have.".format(level.Name))
+
+
+# -- the floors ------------------------------------------------------------------------------------------------
+
+class Made(object):
+    """What became of a floor: ``renamed`` {id of a level: (its old name, its new one)}, ``made`` [names of new levels], ``headed`` whether a level got another head, ``ids`` of the new ones, ``notes`` [sentences], ``came`` the ids of
+    level heads that came along from a linked model."""
+
+    def __init__(self):
+        self.renamed, self.made, self.headed, self.ids, self.notes, self.came = {}, [], False, [], [], []
+
+
+def _rename(doc, level, name, done):
+    element = doc.GetElement(eid(level.id))
+    if element is None or element.Name != level.name:
+        raise Refused(u"{} has changed since the window looked.".format(level.name))
+    if name != level.name:
+        element.Name = name
+        done.renamed[level.id] = level.name, name
+    return element
+
+
+def _floor(doc, floor, setup, twin):
+    """Do one floor, in its transaction. ``twin`` is the linked level that the picked one monitors, or None: a copy of that has the extents that the architect gave it."""
+    done, role = Made(), floor.role
+    shared, owner = reader.workset_named(doc, setup.workset)
+    if floor.source is not None:
+        level = _rename(doc, floor.source, floor.name, done)
+        workset = level.WorksetId if doc.IsWorkshared else None
+    else:
+        level = _copy_linked(doc, floor.linked, 0.0, floor.name, done.came)
+        done.made.append(floor.name)
+        done.ids.append(level.Id)
+        workset = shared if not owner else None
+        if workset is not None:
+            _put_on(level, workset)
+        elif doc.IsWorkshared:
+            done.notes.append(u"{} is on the active workset, because {}.".format(floor.name, u"{} is editing {}".format(owner, setup.workset) if owner else u"there is no workset {}".format(setup.workset)))
+    done.headed = _give_head(level, setup.heads[role]) or done.headed
+    partner = None
+    if floor.makes_partner:
+        partner = _copy_linked(doc, twin, floor.partner_z - twin.z, floor.partner_name, done.came) if twin is not None else _copy(doc, level, floor.partner_z - floor.picked.z, floor.partner_name)
+        done.made.append(floor.partner_name)
+        done.ids.append(partner.Id)
+        owner = reader.held_by(doc.GetWorksetTable().GetWorkset(workset)) if workset is not None else u""
+        if owner:
+            done.notes.append(u"{} is on the active workset, because {} is editing the one of {}.".format(floor.partner_name, owner, floor.name))
+        elif workset is not None:
+            _put_on(partner, workset)
+    elif floor.partner is not None:
+        partner = _rename(doc, floor.partner, floor.partner_name, done)
+    if partner is not None:
+        done.headed = _give_head(partner, setup.heads[other(role)]) or done.headed
+    doc.Regenerate()
+    _expect(level, floor.picked.z)
+    if partner is not None:
+        _expect(partner, floor.partner_z if floor.makes_partner else floor.partner.z)
+    if floor.makes_partner and setup.parameter:
+        upper, lower = (partner, level) if role == SLAB else (level, partner)
+        done.notes += [each for each in (_tie(doc, setup.view, upper, lower, _parameter(doc, setup.parameter)),) if each]
+        doc.Regenerate()                # the parameter moves what is tied to it, and may only have moved what is new
+        _expect(level, floor.picked.z)
+        _expect(partner, floor.partner_z)
+    _put_away_heads(doc, done)
+    if not (done.renamed or done.made or done.headed):
+        raise Refused(u"There was nothing to change.")
+    return done
+
+
+def _parameter(doc, name):
+    return doc.GetElement(DB.GlobalParametersManager.FindByName(doc, name))
+
+
+def _make_parameter(doc, setup):
+    """Make the global parameter for the distance."""
+    if DB.GlobalParametersManager.FindByName(doc, setup.parameter) != DB.ElementId.InvalidElementId:
+        raise Refused(u"There is a global parameter {} already.".format(setup.parameter))
+    parameter = DB.GlobalParameter.Create(doc, setup.parameter, DB.SpecTypeId.Length)
+    parameter.SetValue(DB.DoubleParameterValue(setup.distance))
+
+
+def write(doc, name, floors, setup, twins, warnings, more=()):
+    """Do the floors, [plan.Floor] without a ``why``, in one step of Undo that is called ``name``: [(a Made, None) or (None, why Revit refused it)], in their order. ``twins`` are the linked levels to copy, one for each
+    floor, or None. ``more`` are works that belong to the same step and come first, each with transactions of its own. Raises Refused when nothing was changed at all."""
+    heights = dict((level.id, level.z) for floor in floors for level in (floor.source, floor.partner) if level is not None)
+    found = []
+
+    def all_of_them():
+        for work in more:
+            work()
+        if setup.makes:
+            in_transaction(doc, name, lambda: _make_parameter(doc, setup), warnings)
+        for floor, twin in zip(floors, twins):
+            try:
+                found.append((in_transaction(doc, name, lambda: _floor(doc, floor, setup, twin), warnings), None))
+            except Unsure:
+                raise
+            except Refused as reason:
+                found.append((None, u"{}".format(reason)))
+        if not any(done for done, _ in found):
+            raise Refused(u" ".join(sorted(set(why for _, why in found))))
+        for key, z in heights.items():
+            level = doc.GetElement(eid(key))
+            if level is None or abs(level.ProjectElevation - z) > SAME:
+                raise Refused(u"A level that was there before would have moved, so nothing was changed.")
+    in_one_step(doc, name, all_of_them)
+    for done, _ in found:
+        for level in [doc.GetElement(key) for key in done.ids] if done is not None else []:
+            if level.IsMonitoringLinkElement():
+                done.notes.append(u"{} monitors a level in a linked model, as the one that it was copied from. Look whether it should.".format(level.Name))
+    return found
+
+
+# -- a new pair ------------------------------------------------------------------------------------------------
+
+def write_pair(doc, name, reference, both, heights, setup, warnings, more=()):
+    """Make a finish level and a slab level with the extents of ``reference``, a plan.Level or plan.Linked: a Made. ``both`` are their names, and ``heights`` how high they are. Raises Refused."""
+    done = Made()
+
+    def make():
+        if isinstance(reference, reader.plan.Linked):
+            levels = [_copy_linked(doc, reference, z - reference.z, each, done.came) for each, z in zip(both, heights)]
+            workset, owner = reader.workset_named(doc, setup.workset)
+        else:
+            level = doc.GetElement(eid(reference.id))
+            if level is None or abs(level.ProjectElevation - reference.z) > SAME:
+                raise Refused(u"{} has moved since the window looked.".format(reference.name))
+            levels, workset, owner = [_copy(doc, level, z - reference.z, each) for each, z in zip(both, heights)], None, u""
+        for level, role, z in zip(levels, (FINISH, SLAB), heights):
+            _give_head(level, setup.heads[role])
+            if workset is not None and not owner:
+                _put_on(level, workset)
+        if isinstance(reference, reader.plan.Linked) and doc.IsWorkshared and (workset is None or owner):
+            done.notes.append(u"They are on the active workset, because {}.".format(u"{} is editing {}".format(owner, setup.workset) if owner else u"there is no workset {}".format(setup.workset)))
+        doc.Regenerate()
+        if setup.parameter:
+            done.notes += [each for each in (_tie(doc, setup.view, levels[0], levels[1], _parameter(doc, setup.parameter)),) if each]
+            doc.Regenerate()
+        for level, z in zip(levels, heights):
+            _expect(level, z)
+        _put_away_heads(doc, done)
+        done.made, done.ids = list(both), [level.Id for level in levels]
+
+    def all_of_it():
+        for work in more:
+            work()
+        if setup.makes:
+            in_transaction(doc, name, lambda: _make_parameter(doc, setup), warnings)
+        in_transaction(doc, name, make, warnings)
+    in_one_step(doc, name, all_of_it)
+    return done
+
+
+# -- plan views ------------------------------------------------------------------------------------------------
+
+def rename_views(doc, name, wanted, warnings):
+    """Rename plan views, [(id, new name)], in a step of their own: (how many, [why one keeps its name])."""
+    held = borrow(doc, [key for key, _ in wanted])
+    kept = [u"The view {} keeps its name: {}".format(doc.GetElement(eid(key)).Name, why) for key, why in sorted(held.items())]
+    done = []
+
+    def rename():
+        for key, new in wanted:
+            if key not in held:
+                view = doc.GetElement(eid(key))
+                _, why = refused(lambda: setattr(view, "Name", new))
+                if why:
+                    kept.append(u"The view {} keeps its name: {}".format(view.Name, why))
+                else:
+                    done.append(key)
+        if not done:
+            raise Refused(u"No view was renamed.")
+    try:
+        in_transaction(doc, name, rename, warnings)
+    except Refused as reason:
+        return 0, kept or [u"{}".format(reason)]
+    return len(done), kept
