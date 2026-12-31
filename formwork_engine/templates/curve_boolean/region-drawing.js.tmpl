@@ -1,0 +1,373 @@
+"use strict";
+/* Curve Boolean: the drawing (generated, managed file). The selected curves, the regions that they enclose, the
+   outline of what will be made, and the pointer and keyboard on the regions. A curve is a line, or a conic
+   (center + x cos t + y sin t), in feet, y up. Everything is drawn once, in feet, under one transform that the camera
+   moves; lines keep their width at any zoom. What is chosen is the page's, not the drawing's. */
+window.{{ ns }}regions = function (canvas, handlers) {
+  var PAD = 32, STEP = 4, SLOP = 3, EDGE = 16;
+  var drawing = canvas.querySelector("svg"), space = drawing.namespaceURI;
+  var camera = { scale: 1, tx: 0, ty: 0 };
+  var D = {
+    data: null, regions: [], order: [], origin: [0, 0], size: [0, 0], fitted: true, framed: false,
+    view: { chosen: {}, shapes: [], only: false, typeOf: function () { return null; }, name: function () { return ""; } },
+    cursor: null, keys: false, hot: null, gesture: null, shapeKey: "", fills: {}
+  };
+
+  function el(name, attributes, parent) {
+    var node = document.createElementNS(space, name);
+    Object.keys(attributes || {}).forEach(function (key) { node.setAttribute(key, attributes[key]); });
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function toggle(node, name, on) { node.classList[on ? "add" : "remove"](name); }
+
+  var defs = el("defs", null, drawing);
+  var world = el("g", null, drawing), overlay = el("g", { "aria-hidden": "true" }, drawing);
+  var regionLayer = el("g", null, world), curveLayer = el("g", { "aria-hidden": "true" }, world),
+    shapeLayer = el("g", { "aria-hidden": "true" }, world), hotLayer = el("g", { "aria-hidden": "true" }, world),
+    cursorLayer = el("g", { "aria-hidden": "true" }, world);
+  var markLayer = el("g", null, overlay), numberLayer = el("g", null, overlay);
+
+  /* -- geometry ------------------------------------------------------------ */
+
+  function pointOn(curve, t) {
+    return [curve.center[0] + curve.x[0] * Math.cos(t) + curve.y[0] * Math.sin(t),
+      curve.center[1] + curve.x[1] * Math.cos(t) + curve.y[1] * Math.sin(t)];
+  }
+  // The points that bound a curve.
+  function extremes(curve) {
+    if (curve.type === "line") return [curve.a, curve.b];
+    var low = Math.min(curve.start, curve.end), high = Math.max(curve.start, curve.end);
+    var found = [pointOn(curve, curve.start), pointOn(curve, curve.end)];
+    [0, 1].forEach(function (axis) {
+      var turn = Math.atan2(curve.y[axis], curve.x[axis]);
+      for (var t = turn + Math.ceil((low - turn) / Math.PI) * Math.PI; t <= high; t += Math.PI) found.push(pointOn(curve, t));
+    });
+    return found;
+  }
+  function bounds(curves) {
+    var box = [Infinity, Infinity, -Infinity, -Infinity];
+    curves.forEach(function (curve) {
+      extremes(curve).forEach(function (p) {
+        box[0] = Math.min(box[0], p[0]); box[1] = Math.min(box[1], p[1]);
+        box[2] = Math.max(box[2], p[0]); box[3] = Math.max(box[3], p[1]);
+      });
+    });
+    return box[0] > box[2] ? [0, 0, 0, 0] : box;
+  }
+
+  function at(p) { return (p[0] - D.origin[0]).toFixed(5) + " " + (p[1] - D.origin[1]).toFixed(5); }
+  // Where a curve starts, and the path commands that draw it from there.
+  function trace(curve) {
+    if (curve.type === "line") return [at(curve.a), "L" + at(curve.b)];
+    var sweep = curve.end - curve.start, steps = Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-9));
+    var rx = Math.hypot(curve.x[0], curve.x[1]), ry = Math.hypot(curve.y[0], curve.y[1]);
+    var tilt = Math.atan2(curve.x[1], curve.x[0]) * 180 / Math.PI;
+    // 1 is the way angles grow in the path's own coordinates; a conic turns the other way when y is clockwise from x.
+    var way = (curve.x[0] * curve.y[1] - curve.x[1] * curve.y[0]) * sweep > 0 ? 1 : 0;
+    var commands = "";
+    for (var i = 1; i <= steps; i++) {
+      commands += "A" + rx.toFixed(5) + " " + ry.toFixed(5) + " " + tilt.toFixed(4) + " 0 " + way + " " +
+        at(pointOn(curve, curve.start + sweep * i / steps));
+    }
+    return [at(pointOn(curve, curve.start)), commands];
+  }
+  function pathOf(curve) { var found = trace(curve); return "M" + found[0] + found[1]; }
+  function loopOf(curves) {
+    return curves.map(function (curve, i) { var found = trace(curve); return (i ? "L" : "M") + found[0] + found[1]; }).join("") + "Z";
+  }
+  function loopsOf(loops) { return loops.map(loopOf).join(""); }
+
+  /* -- the camera ----------------------------------------------------------- */
+
+  function toScreen(p) {
+    return [(p[0] - D.origin[0]) * camera.scale + camera.tx, -(p[1] - D.origin[1]) * camera.scale + camera.ty];
+  }
+  function sizeOr() { return [D.size[0] || 800, D.size[1] || 500]; }
+  function fitCamera() {
+    var all = [];
+    D.data.curves.forEach(function (loop) { all = all.concat(loop); });
+    (D.view.shapes || []).forEach(function (shape) { shape.loops.forEach(function (loop) { all = all.concat(loop); }); });
+    var box = bounds(all), size = sizeOr();
+    var scale = Math.min(Math.max(1, size[0] - 2 * PAD) / Math.max(box[2] - box[0], 0.01),
+      Math.max(1, size[1] - 2 * PAD) / Math.max(box[3] - box[1], 0.01));
+    return { scale: scale, tx: size[0] / 2 - ((box[0] + box[2]) / 2 - D.origin[0]) * scale,
+      ty: size[1] / 2 + ((box[1] + box[3]) / 2 - D.origin[1]) * scale };
+  }
+  function setCamera(to) { camera.scale = to.scale; camera.tx = to.tx; camera.ty = to.ty; }
+  function place() {
+    [markLayer, numberLayer].forEach(function (layer) {
+      Array.prototype.forEach.call(layer.children, function (node) {
+        var region = D.regions[Number(node.getAttribute("data-id"))];
+        if (!region) return;
+        var p = toScreen(region.at), below = layer === numberLayer && D.view.chosen[region.id] && !D.view.only ? 22 : 0;
+        node.setAttribute("transform", "translate(" + p[0].toFixed(2) + " " + (p[1] + below).toFixed(2) + ")");
+      });
+    });
+  }
+  function render() {
+    var s = camera.scale;
+    world.setAttribute("transform", "matrix(" + s + " 0 0 " + -s + " " + camera.tx + " " + camera.ty + ")");
+    // The hatches keep their spacing on screen.
+    Array.prototype.forEach.call(defs.children, function (pattern) {
+      pattern.setAttribute("patternTransform", "matrix(" + 1 / s + " 0 0 " + -1 / s + " 0 0) rotate(45)");
+    });
+    place();
+  }
+
+  /* -- what is drawn ---------------------------------------------------------- */
+
+  // The color of a fill type, as a paint: solid, hatched, or null for none.
+  function paintOf(type) {
+    var fill = type === null || type === undefined ? null : D.fills[type];
+    if (!fill || !fill.color) return null;
+    return fill.solid ? fill.color : "url(#cb-hatch-" + fill.id + ")";
+  }
+  function setPaint(node, paint) {
+    if (paint) node.setAttribute("fill", paint); else node.removeAttribute("fill");
+    toggle(node, "cb-colored", !!paint);
+  }
+  function paintRegions() {
+    var view = D.view;
+    D.regions.forEach(function (region) {
+      var on = !!view.chosen[region.id], name = view.name(region.id, region.number, D.regions.length);
+      toggle(region.node, "cb-chosen", on);
+      setPaint(region.node, on ? paintOf(view.typeOf(region.id)) : null);
+      region.node.setAttribute("aria-selected", String(on));
+      if (region.node.getAttribute("aria-label") !== name) region.node.setAttribute("aria-label", name);
+    });
+  }
+  // A check mark on each region that is in, so that it does not take color to see it.
+  function paintMarks() {
+    clear(markLayer);
+    if (D.view.only) return;
+    D.regions.forEach(function (region) {
+      if (!D.view.chosen[region.id]) return;
+      var group = el("g", { "class": "cb-mark", "data-id": region.id }, markLayer);
+      el("circle", { r: 8 }, group);
+      el("path", { d: "M-4 0L-1.5 3L4.5 -3.5" }, group);
+    });
+  }
+  // Numbers only while the keyboard is at the drawing.
+  function paintNumbers() {
+    clear(numberLayer);
+    if (!D.keys) return;
+    D.regions.forEach(function (region) {
+      el("text", { "class": "cb-number", "data-id": region.id, "text-anchor": "middle", dy: "4" }, numberLayer).textContent = String(region.number);
+    });
+  }
+  function outline(layer, id, className) {
+    clear(layer);
+    var region = id === null ? null : D.regions[id];
+    if (region) el("path", { "class": className, d: region.d, "vector-effect": "non-scaling-stroke" }, layer);
+  }
+  function paintCursor() { outline(cursorLayer, D.keys ? D.cursor : null, "cb-cursor"); }
+  function setHot(id) {
+    if (D.hot === id) return;
+    if (D.hot !== null && D.regions[D.hot]) D.regions[D.hot].node.classList.remove("cb-hot");
+    D.hot = id;
+    if (id !== null) D.regions[id].node.classList.add("cb-hot");
+    outline(hotLayer, id, "cb-hotline");
+    toggle(canvas, "cb-over", id !== null);
+  }
+  function paintShapes() {
+    var shapes = D.view.shapes || [], key = JSON.stringify(shapes);
+    if (key !== D.shapeKey) {
+      D.shapeKey = key;
+      clear(shapeLayer);
+      shapes.forEach(function (shape) {
+        var d = loopsOf(shape.loops);
+        el("path", { "class": "cb-shape__core", d: d, "vector-effect": "non-scaling-stroke" }, shapeLayer);
+        var node = el("path", { "class": "cb-shape", d: d, "fill-rule": "evenodd", "vector-effect": "non-scaling-stroke" }, shapeLayer);
+        setPaint(node, paintOf(shape.fill));
+      });
+    }
+  }
+  function paint(view) {
+    D.view = view;
+    if (!D.data) return;
+    toggle(drawing, "cb-only", view.only);
+    paintShapes();
+    paintRegions();
+    paintMarks();
+    paintNumbers();
+    render();
+  }
+
+  // Rows from the top down, each from left to right.
+  function inReadingOrder(regions) {
+    var box = bounds([].concat.apply([], D.data.curves)), row = Math.max(box[3] - box[1], 1e-6) / 8;
+    return regions.slice().sort(function (one, other) {
+      return Math.round((box[3] - one.at[1]) / row) - Math.round((box[3] - other.at[1]) / row) || one.at[0] - other.at[0] || one.id - other.id;
+    });
+  }
+
+  // The regions and the curves of a project, framed.
+  function show(data) {
+    D.data = data;
+    var box = bounds([].concat.apply([], data.curves));
+    D.origin = [Math.round((box[0] + box[2]) / 2), Math.round((box[1] + box[3]) / 2)];
+    world.setAttribute("data-origin", D.origin.join(" "));
+    D.fills = {};
+    clear(defs);
+    data.fills.forEach(function (fill) {
+      D.fills[fill.id] = fill;
+      if (!fill.color || fill.solid) return;
+      var pattern = el("pattern", { id: "cb-hatch-" + fill.id, patternUnits: "userSpaceOnUse", width: 7, height: 7 }, defs);
+      el("rect", { width: 7, height: 7, fill: fill.color, "fill-opacity": ".2" }, pattern);
+      el("path", { d: "M1.5 0V7", stroke: fill.color, "stroke-width": "3" }, pattern);
+    });
+    [regionLayer, curveLayer, shapeLayer, hotLayer, cursorLayer, markLayer, numberLayer].forEach(clear);
+    D.hot = D.gesture = null;
+    D.shapeKey = "";
+    D.regions = data.regions.map(function (found) {
+      var region = { id: found.id, at: found.at, area: found.area, d: loopsOf(found.loops) };
+      region.node = el("path", { "class": "cb-region", id: "cb-region-" + found.id, "data-id": found.id, d: region.d,
+        "fill-rule": "evenodd", role: "option", "vector-effect": "non-scaling-stroke" }, regionLayer);
+      return region;
+    });
+    D.order = inReadingOrder(D.regions);
+    D.order.forEach(function (region, index) { region.number = index + 1; });
+    data.curves.forEach(function (loop) {
+      loop.forEach(function (curve) { el("path", { "class": "cb-curve", d: pathOf(curve), "vector-effect": "non-scaling-stroke" }, curveLayer); });
+    });
+    D.cursor = D.order.length ? D.order[0].id : null;
+    canvas.setAttribute("aria-activedescendant", "cb-region-" + D.cursor);
+    D.fitted = true;
+    D.view.shapes = [];
+    setCamera(fitCamera());
+    render();
+  }
+
+  /* -- the pointer ------------------------------------------------------------ */
+
+  function regionAt(node) {
+    for (; node && node !== canvas; node = node.parentNode) {
+      if (node.classList && node.classList.contains("cb-region")) return Number(node.getAttribute("data-id"));
+    }
+    return null;
+  }
+  function byKeys(on) {
+    if (D.keys === on) return;
+    D.keys = on;
+    toggle(drawing, "cb-keys", on);
+    paintNumbers();
+    paintCursor();
+    place();
+  }
+  function moveCursor(id) {
+    D.cursor = id;
+    canvas.setAttribute("aria-activedescendant", "cb-region-" + id);
+    paintCursor();
+  }
+
+  canvas.addEventListener("mousedown", function (event) {
+    // The browser gives the drawing the keyboard, and draws no ring around it for a press of the mouse.
+    if (event.button !== 0 || !D.data) return;
+    byKeys(false);
+    var id = regionAt(event.target);
+    D.gesture = { id: id, last: [event.clientX, event.clientY], x: event.clientX, y: event.clientY, over: id, moved: false, adding: true };
+    if (id === null) return;
+    moveCursor(id);
+    D.gesture.adding = handlers.press(id);
+  });
+  // A drag takes in, or out, all that it crosses, also what a quick movement jumps over.
+  window.addEventListener("mousemove", function (event) {
+    var gesture = D.gesture;
+    if (!gesture) return;
+    if (Math.abs(event.clientX - gesture.x) + Math.abs(event.clientY - gesture.y) > SLOP) gesture.moved = true;
+    if (!gesture.moved) return;
+    var from = gesture.last, to = [event.clientX, event.clientY];
+    var steps = Math.max(1, Math.ceil(Math.hypot(to[0] - from[0], to[1] - from[1]) / STEP));
+    for (var i = 1; i <= steps; i++) {
+      var id = regionAt(document.elementFromPoint(from[0] + (to[0] - from[0]) * i / steps, from[1] + (to[1] - from[1]) * i / steps));
+      if (id !== null && id !== gesture.over) handlers.sweep(id, gesture.adding);
+      gesture.over = id;
+    }
+    gesture.last = to;
+    setHot(gesture.over);
+  });
+  window.addEventListener("mouseup", function (event) {
+    var gesture = D.gesture;
+    D.gesture = null;
+    if (gesture && event.button === 0 && gesture.id === null && !gesture.moved && canvas.contains(event.target)) handlers.outside();
+  });
+  window.addEventListener("blur", function () { D.gesture = null; });
+  canvas.addEventListener("mousemove", function (event) { if (!D.gesture && D.data) setHot(regionAt(event.target)); });
+  canvas.addEventListener("mouseleave", function () { setHot(null); });
+
+  /* -- the keyboard ------------------------------------------------------------ */
+
+  // Brings a region into sight.
+  function reveal(region) {
+    var p = toScreen(region.at), size = sizeOr();
+    if (p[0] >= EDGE && p[0] <= size[0] - EDGE && p[1] >= EDGE && p[1] <= size[1] - EDGE) return;
+    camera.tx += size[0] / 2 - p[0];
+    camera.ty += size[1] / 2 - p[1];
+    D.fitted = false;
+    render();
+  }
+  function key(event) {
+    var name = event.key, count = D.order.length;
+    if (!count) return false;
+    var here = D.order.indexOf(D.regions[D.cursor]), to = null;
+    if (name === " " || name === "Enter") {
+      byKeys(true);
+      if (!event.repeat) handlers.press(D.cursor);
+      return true;
+    }
+    if (event.shiftKey) return false;                       // Shift with an arrow pans
+    if (name === "ArrowRight" || name === "ArrowDown") to = (here + 1) % count;
+    else if (name === "ArrowLeft" || name === "ArrowUp") to = (here + count - 1) % count;
+    else if (name === "Home") to = 0;
+    else if (name === "End") to = count - 1;
+    else return false;
+    byKeys(true);
+    moveCursor(D.order[to].id);
+    reveal(D.order[to]);
+    return true;
+  }
+  canvas.addEventListener("focusin", function () { if (canvas.matches(":focus-visible")) byKeys(true); });
+  canvas.addEventListener("focusout", function () { byKeys(false); });
+
+  window.CanvasNavigation.attach(canvas, {
+    camera: camera,
+    // A double middle-click, or F.
+    frame: function () { if (D.data) { setCamera(fitCamera()); D.framed = true; } },
+    render: function () {
+      D.fitted = D.framed;
+      D.framed = false;
+      render();
+    },
+    key: key
+  });
+
+  return {
+    show: show,
+    paint: paint,
+    frame: function () {
+      if (!D.data) return;
+      D.fitted = true;
+      setCamera(fitCamera());
+      render();
+    },
+    zoom: function (factor) {
+      var size = sizeOr(), x = size[0] / 2, y = size[1] / 2;
+      camera.tx = x - (x - camera.tx) * factor;
+      camera.ty = y - (y - camera.ty) * factor;
+      camera.scale *= factor;
+      D.fitted = false;
+      render();
+    },
+    resize: function () {
+      var now = [canvas.clientWidth, canvas.clientHeight], old = D.size;
+      if (!now[0] || !now[1] || (now[0] === old[0] && now[1] === old[1])) return;
+      D.size = now;
+      if (!D.data) return;
+      if (D.fitted || !old[0]) setCamera(fitCamera());
+      else { camera.tx += (now[0] - old[0]) / 2; camera.ty += (now[1] - old[1]) / 2; }
+      render();
+    }
+  };
+};
