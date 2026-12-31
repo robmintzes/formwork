@@ -14,7 +14,7 @@ import {{ ns }}_boolean_plan as plans
 
 __author__ = {{ author_literal }}
 
-SAME_LENGTH = 0.001             # feet
+SAME_PLACE = 0.001              # feet
 DOUBLED = u"Some of the selected curves lie on each other, and the new lines can only have the settings of one of them."
 
 
@@ -67,6 +67,7 @@ def _draw_lines(doc, selected, made, old):
 
 
 def _make_regions(doc, selected, made, settings):
+    """[(a new region, its curves as Revit got them)]"""
     in_family = curves.is_model_family(doc)
     where = DB.SketchPlane.Create(doc, DB.Plane.CreateByNormalAndOrigin(selected.frame.normal, selected.frame.origin)) if in_family else selected.view.Id
     regions = []
@@ -79,16 +80,24 @@ def _make_regions(doc, selected, made, settings):
             raise Refused(u"Revit can't make one of the regions: {}".format(why or u"it gives no reason."))
         if settings["style"] is not None:
             region.SetLineStyleId(eid(settings["style"]))
-        regions.append(region)
+        regions.append((region, [curve for loop in loops for curve in loop]))
     return regions
 
 
-def _check_regions(new, made):
+def _is_as_drawn(there, drawn, normal):
+    """Whether the curves around a region are the ones that Revit got, wherever each begins and however they are cut. Revit moves those of model lines onto the plane of the view."""
+    if not there or abs(sum(curve.Length for curve in there) - sum(curve.Length for curve in drawn)) > SAME_PLACE * len(drawn):
+        return False
+    up = normal * (there[0].GetEndPoint(0) - drawn[0].GetEndPoint(0)).DotProduct(normal)
+    points = [curve.Evaluate(part, True) + up for curve in drawn for part in (0.0, 0.5)]
+    return all(any(curve.Distance(point) <= SAME_PLACE for curve in there) for point in points)
+
+
+def _check_regions(regions, made, normal):
     """Look at the regions after Revit has committed them: updaters run then, too."""
-    for region, (_, group) in zip(new, made):
-        there = sorted(sum(curve.Length for curve in loop) for loop in region.GetBoundaries()) if region.IsValidObject else []
-        wanted = sorted(sum(edge.length for edge in loop) for loop in group)
-        if len(there) != len(wanted) or any(abs(one - other) > SAME_LENGTH for one, other in zip(there, wanted)):
+    for (region, drawn), (kind, _) in zip(regions, made):
+        there = [curve for loop in region.GetBoundaries() for curve in loop] if region.IsValidObject else []
+        if not _is_as_drawn(there, drawn, normal) or kind is not None and region.GetTypeId() != eid(kind):
             raise Refused(u"One of the new regions was changed or deleted while Revit saved it.")
 
 
@@ -108,7 +117,8 @@ def make(doc, title, selected, made, settings):
     kept = why_kept(doc, selected, made, settings) if settings["delete"] else u""
     if kept:
         raise Refused(u"The selected curves can't be deleted. {} Uncheck that, or change it first.".format(kept))
-    warnings, new, old = [], [], {}
+    is_doubled = settings["output"] == plans.LINES and _lose_settings(doc, selected, _edges(made))          # asked now: afterwards the curves can be gone
+    warnings, new, old, regions = [], [], {}, []
 
     def expected(message):
         """New lines lie on the old ones, and on each other where two regions meet. Everybody knows that who made them, so it is no news."""
@@ -119,7 +129,14 @@ def make(doc, title, selected, made, settings):
         return bool(named) and all(key in ours for key in named)
 
     def work():
-        new.extend(_draw_lines(doc, selected, made, old) if settings["output"] == plans.LINES else _make_regions(doc, selected, made, settings))
+        if settings["output"] == plans.LINES:
+            new.extend(_draw_lines(doc, selected, made, old))
+        else:
+            regions.extend(_make_regions(doc, selected, made, settings))
+            new.extend(region for region, _ in regions)
+        lost = [name for each in old.values() for _, name in each.unlinked]
+        if settings["delete"] and lost:
+            raise Refused(u"Revit doesn't link the new lines to the family parameter {}, so the selected curves can't be deleted. Uncheck that, and link the new lines yourself.".format(lost[0]))
         if settings["delete"]:
             _delete(doc, selected.elements)
 
@@ -127,13 +144,12 @@ def make(doc, title, selected, made, settings):
         in_transaction(doc, title, work, warnings, expected)
         for each in old.values():
             each.check()
-        if settings["output"] != plans.LINES:
-            _check_regions(new, made)
+        _check_regions(regions, made, selected.frame.normal)
     _, why = refused(lambda: in_one_step(doc, title, all_of_it))
     if why is not None:
         raise Refused(u"Revit didn't make it: {}".format(why))
     log(u"Curve Boolean: made {}", plans.in_words(made, settings["output"]))
     notes = set(note for each in old.values() for note in each.notes)
-    if old and _lose_settings(doc, selected, _edges(made)):
+    if is_doubled:
         notes.add(DOUBLED)
     return new, sorted(notes) + [u"Revit: {}".format(text) for text in sorted(set(warnings))]

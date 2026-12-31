@@ -3,7 +3,7 @@
 from __future__ import absolute_import, division, print_function
 import math
 
-from {{ ns }}_boolean_regions import NoRegions, apart, cross, distance, dot, inside, intersections, sub
+from {{ ns }}_boolean_regions import NoRegions, apart, box_of, cross, distance, dot, inside, intersections, sub
 
 __author__ = {{ author_literal }}
 
@@ -50,11 +50,6 @@ def origins(loop, original, offset):
     return found
 
 
-def box_of(loop):
-    boxes = [edge.bounds() for edge in loop]
-    return min(box[0] for box in boxes), min(box[1] for box in boxes), max(box[2] for box in boxes), max(box[3] for box in boxes)
-
-
 def contains(group, point):
     return inside(group[0], point) and not any(inside(hole, point) for hole in group[1:])
 
@@ -99,6 +94,6 @@ def validate_disjoint(groups, tolerance=1e-7):
             if apart(box, other_box, tolerance):
                 continue
             group, other = groups[number], groups[other_number]
-            # Only the one that begins further to the right can be inside of the other.
-            if any(intersections(a, b, tolerance) for loop in group for loop2 in other for a in loop for b in loop2) or contains(group, other[0][0].point(.5)):
+            if (any(intersections(a, b, tolerance) for loop in group for loop2 in other for a in loop for b in loop2)
+                    or contains(group, other[0][0].point(.5)) or contains(other, group[0][0].point(.5))):
                 raise NoRegions(u"With this offset, the regions would overlap. Make it smaller or negative, or combine regions next to each other.")

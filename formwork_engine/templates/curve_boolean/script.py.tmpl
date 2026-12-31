@@ -84,7 +84,8 @@ class CurveBooleanWindow(WebToolWindow):
         """Why Revit can't change this project at the moment, in a sentence, or "". The window stays open while the user works. What the page shows is still right then."""
         if revit.uidoc is None or not revit.uidoc.Document.Equals(self.doc):
             return u"Go back to the project {} in Revit first.".format(self.doc.Title)
-        return u"Finish what you are doing in Revit first." if self.doc.IsModifiable or self.doc.IsReadOnly else u""
+        editing = hasattr(self.doc, "IsInEditMode") and self.doc.IsInEditMode()             # a sketch or a group, since Revit 2025.3
+        return u"Finish what you are doing in Revit first." if editing or self.doc.IsModifiable or self.doc.IsReadOnly else u""
 
     def _changed(self):
         """Why the curves aren't what the page shows anymore, in a sentence, or "". They are fetched again each time: after something was taken back, Revit has other objects for them."""
@@ -92,6 +93,7 @@ class CurveBooleanWindow(WebToolWindow):
         if not all(curves.is_curve(element) for element in elements):
             return u"Some of the selected curves were deleted in Revit. Pick others."
         if edited_option(self.doc) != self.option:
+            self.option = edited_option(self.doc)           # said once
             return u"Another design option is being edited in Revit now. Look at the regions again."
         try:
             now = curves.Selected(self.doc, self.view, elements)

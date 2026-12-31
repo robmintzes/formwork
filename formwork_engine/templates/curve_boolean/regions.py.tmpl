@@ -208,6 +208,34 @@ class Segment(object):
         return Segment(self.b, self.a, self.source, self.center,
                        -self.sweep if self.center is not None else None, self.axes, self.also)
 
+    def between(self, a, b):
+        """The same curve with these ends, which are where its own are, but for the last digits."""
+        return Segment(a, b, self.source, self.center, self.sweep, self.axes, self.also)
+
+    def _direction(self, t):
+        """The angle of the tangent, counted on beyond a full turn. On an ellipse it turns fastest at the pointed ends."""
+        angle = self.start + self.sweep * t
+        if self.axes is None:
+            return angle
+        x, y = [math.hypot(*axis) for axis in self.axes]
+        off = math.atan2(x * math.sin(angle), y * math.cos(angle)) - math.atan2(math.sin(angle), math.cos(angle))
+        return angle + (off + math.pi) % TAU - math.pi
+
+    def quarters(self, start, end):
+        """Parameters between two others, so that no piece turns by more than a quarter: then it only gets further away from where it begins."""
+        if self.center is None:
+            return []
+        first, whole = self._direction(start), abs(self._direction(end) - self._direction(start))
+        count = int(math.ceil(whole / (math.pi / 2) - 1e-9))
+        found = []
+        for part in range(1, count):
+            low, high = start, end
+            for _ in range(45 if self.axes is not None else 0):
+                middle = (low + high) / 2
+                low, high = (middle, high) if abs(self._direction(middle) - first) < whole * part / count else (low, middle)
+            found.append(high if self.axes is not None else start + (end - start) * part / count)
+        return found
+
     def goes_on_in(self, other):
         """Whether another piece of the same curve follows, in the same direction."""
         return self.source == other.source and (dot(self.tangent(), other.tangent()) if self.center is None else self.sweep * other.sweep) > 0
@@ -278,6 +306,12 @@ def chord(start, end, radius):
     return [(side * half * along[0] - off * along[1], side * half * along[1] + off * along[0]) for side in (-1, 1)]
 
 
+def is_within(a, b):
+    """Whether a box (left, low, right, high) is inside of another one. Those of round curves are a little larger than the curves."""
+    more = 0.01 * max(b[2] - b[0], b[3] - b[1])
+    return a[0] >= b[0] - more and a[1] >= b[1] - more and a[2] <= b[2] + more and a[3] <= b[3] + more
+
+
 def apart(a, b, tolerance):
     """Whether two boxes (left, low, right, high) don't touch."""
     return a[0] > b[2] + tolerance or b[0] > a[2] + tolerance or a[1] > b[3] + tolerance or b[1] > a[3] + tolerance
@@ -311,16 +345,33 @@ def intersections(a, b, tol):
                         a.center[1] + along * delta[1] / d)
                 points.extend([(base[0] - h * delta[1] / d, base[1] + h * delta[0] / d),
                                (base[0] + h * delta[1] / d, base[1] - h * delta[0] / d)])
-    unique = []             # [(point, its parameter on a)]
+    found = []             # [(its parameter on a, point, whether it is an end of one of them)]
     for number, p in enumerate(ends + tuple(points)):
         t = a.parameter(p, tol)
-        if t is None or b.parameter(p, tol) is None or any(distance(p, q) <= tol for q, _ in unique):
-            continue
-        # Where two curves only touch, such as a side and the round corner after it, the last digits decide whether they
-        # cross twice or not at all. Along the stretch between two such points they are as good as one curve.
-        if number < len(ends) or not any(b.parameter(a.point((t + u) / 2), tol) is not None for _, u in unique):
-            unique.append((p, t))
-    return [p for p, _ in unique]
+        if t is not None and b.parameter(p, tol) is not None and not any(distance(p, q) <= tol for _, q, _ in found):
+            found.append((t, p, number < len(ends)))
+    # Where two curves only touch, such as a side and the round corner after it, the last digits decide whether they cross
+    # twice or not at all. Between two such points they are as good as one curve, and one place is enough: an end, or else
+    # the middle, which is where they touch, and where a third curve through that point meets them.
+    contacts = []
+    for t, p, is_end in sorted(found):
+        if contacts and _is_one(a, b, contacts[-1][-1][0], t, tol):
+            contacts[-1].append((t, p, is_end))
+        else:
+            contacts.append([(t, p, is_end)])
+    if len(contacts) > 1 and distance(a.a, a.b) <= tol and _is_one(a, b, contacts[-1][-1][0], contacts[0][0][0] + 1, tol):
+        contacts[0] = contacts.pop() + contacts[0]          # over the seam
+    return [p for contact in contacts for p in [q for _, q, is_end in contact if is_end] or [_middle(a, contact)]]
+
+
+def _middle(a, contact):
+    start, end = contact[0][0], contact[-1][0]
+    return contact[0][1] if len(contact) == 1 else a.point((start + (end + (1 if end < start else 0) - start) / 2) % 1.0)
+
+
+def _is_one(a, b, start, end, tol):
+    """Whether two curves are the same between two points next to each other where they meet, by the parameters on the first one, which can go on beyond its seam. If they only met half way, that would be such a point, too."""
+    return b.parameter(a.point((start + end) / 2 % 1.0), tol) is not None
 
 
 def _local(ellipse, p):
@@ -485,13 +536,24 @@ def joined(loop):
     return [made[0].portion(0, .5), made[0].portion(.5, 1)] if len(made) == 1 else made
 
 
+def closed(loop):
+    """The same edges, each beginning at the very point where the one before ends. In the last digits, the ends of two curves differ, and then nobody can count how often a line crosses them."""
+    return [edge.between(loop[at - 1].b, edge.b) for at, edge in enumerate(loop)]
+
+
+def box_of(loop):
+    boxes = [edge.bounds() for edge in loop]
+    return min(box[0] for box in boxes), min(box[1] for box in boxes), max(box[2] for box in boxes), max(box[3] for box in boxes)
+
+
 def inside(loop, p):
+    """Whether a point is inside of a loop whose edges are ``closed``."""
     return sum(edge.winding(p) for edge in loop) != 0
 
 
 class Region(object):
     def __init__(self, outer, halfedges):
-        self.outer, self.halfedges = outer, halfedges
+        self.outer, self.halfedges, self.box = outer, halfedges, box_of(outer)
         self.holes = []
         self.hole_halfedges = []
 
@@ -527,39 +589,23 @@ class Arrangement(object):
             raise NoRegions(u"One of the curves is too short to follow. Delete it, or select the others only.")
         cuts = [[0.0, 1.0] for _ in sources]
         for i, a in enumerate(sources):
-            if a.center is not None:
-                # No full-circle self edges or arcs with coincident ends in output.
-                count = max(1, int(math.ceil(abs(a.sweep) / (math.pi / 2))))
-                cuts[i].extend(j / count for j in range(1, count))
             for j in range(i):
                 for p in intersections(a, sources[j], tolerance):
                     cuts[i].append(a.parameter(p, tolerance))
                     cuts[j].append(sources[j].parameter(p, tolerance))
-        # Arcs on one circle or ellipse must share every cut, including the quarter cuts
-        # above, or their coincident pieces cannot be matched and deduplicated below.
-        shared = [(i, j) for i in range(len(sources)) for j in range(i)
-                  if same_conic(sources[i], sources[j], tolerance)]
-        for _ in range(10 if shared else 0):
-            changed = False
-            for i, j in shared:
-                for x, y in ((i, j), (j, i)):
-                    for t in list(cuts[x]):
-                        u = sources[y].parameter(sources[x].point(t), tolerance)
-                        if u is not None and all(abs(u - v) * sources[y].length > tolerance for v in cuts[y]):
-                            cuts[y].append(u)
-                            changed = True
-            if not changed:
-                break
         self.nodes, self.near, self.edges, self.ends = [], {}, [], []
         seen = {}
         for source, ts in zip(sources, cuts):
             ordered = [0.0]
             for t in sorted(ts):
-                if distance(source.point(t), source.point(ordered[-1])) > tolerance:
+                # The end of a whole circle is its beginning again, so there the way counts and not the distance.
+                if distance(source.point(t), source.point(ordered[-1])) > tolerance or (t - ordered[-1]) * source.length > 10 * tolerance:
                     ordered.append(t)
+            ordered = sorted(ordered + [t for lo, hi in zip(ordered, ordered[1:]) for t in source.quarters(lo, hi)])
             for lo, hi in zip(ordered, ordered[1:]):
                 edge = source.portion(lo, hi)
                 n0, n1 = self._node(edge.a), self._node(edge.b)
+                edge = edge.between(self.nodes[n0], self.nodes[n1])
                 if n0 == n1:
                     raise NoRegions(u"Two curves meet at almost the same place twice. Move one of them a little.")
                 key = tuple(sorted((n0, n1)))
@@ -614,8 +660,8 @@ class Arrangement(object):
                 continue
             # A clockwise boundary goes around an island: all that hangs together. It is a hole of the smallest region of
             # another island that it lies in. The two don't meet anywhere, so any of its points tells.
-            own, sample = parts[self.end_node(hs[0])], loop[0].point(.5)
-            owners = [r for r in self.regions if parts[self.end_node(r.halfedges[0])] != own and inside(r.outer, sample)]
+            own, sample, box = parts[self.end_node(hs[0])], loop[0].point(.5), box_of(loop)
+            owners = [r for r in self.regions if parts[self.end_node(r.halfedges[0])] != own and is_within(box, r.box) and inside(r.outer, sample)]
             if owners:
                 owner = min(owners, key=lambda r: sum(s.area() for s in r.outer))
                 owner.holes.append(loop)

@@ -43,6 +43,8 @@ def answered(host, text):
         host.doc.ActiveView = revit_regions.View(host.doc, "Level 2")
     elif text == "!same-view":
         host.doc.ActiveView = host.doc.view
+    elif text == "!other-option":
+        host.doc.edited_option = host.doc.view.Id
     else:
         raise AssertionError(text)
     return {}
@@ -388,8 +390,8 @@ assert.deepEqual(chosen(), [1]); assert.deepEqual(marks(), [1], "a sign that doe
 assert.equal($("count-words").textContent, "1 of 4 regions chosen.");
 assert.deepEqual(asked().selected, [1]);
 await serve("preview");
-assert.equal(label(), "Make 3 lines"); assert.ok(!locked(run()));
-assert.equal(note(), "Makes 3 lines: " + model.area + ", " + model.around + " around.");
+assert.equal(label(), "Make 2 lines"); assert.ok(!locked(run()));
+assert.equal(note(), "Makes 2 lines: " + model.area + ", " + model.around + " around.");
 assert.equal(shapes().length, 1, "the outline of what will be made");
 await press(1);
 assert.deepEqual(chosen(), []); assert.deepEqual(marks(), []);
@@ -431,11 +433,11 @@ await open();
 await outside();
 assert.deepEqual(chosen(), [0, 1, 2, 3]);
 await serve("preview");
-assert.equal(label(), "Make 7 lines"); assert.equal($("count-words").textContent, "4 of 4 regions chosen.");
+assert.equal(label(), "Make 6 lines"); assert.equal($("count-words").textContent, "4 of 4 regions chosen.");
 tap($("btn-none"));
 assert.deepEqual(chosen(), []); await serve("preview"); assert.ok(locked(run()));
 tap($("btn-all"));
-assert.deepEqual(chosen(), [0, 1, 2, 3]); await serve("preview"); assert.equal(label(), "Make 7 lines");
+assert.deepEqual(chosen(), [0, 1, 2, 3]); await serve("preview"); assert.equal(label(), "Make 6 lines");
 assert.equal(sent("execute").length, 0);
 ''')
 
@@ -616,12 +618,12 @@ assert.equal(label(), "Make " + model.what); assert.ok(model.what.endsWith(" lin
         self.run_page(r'''
 await open();
 await choose(0, 1, 2, 3);
-assert.equal(label(), "Make 7 lines");
+assert.equal(label(), "Make 6 lines");
 tap($("chk-combine"));
 assert.equal($("combine-words").textContent, "Each region gets its own outline.");
 assert.equal(asked().combine, false);
 await serve("preview");
-assert.equal(label(), "Make " + model.what); assert.notEqual(model.what, "7 lines");
+assert.equal(label(), "Make " + model.what); assert.notEqual(model.what, "6 lines");
 ''')
 
     def test_delete_says_that_all_curves_go(self):
@@ -754,7 +756,7 @@ assert.equal(pending().length, 0);
 await open();
 await choose(1);
 await press(3);
-assert.equal(label(), "Make 3 lines");
+assert.equal(label(), "Make 2 lines");
 tap(run());
 assert.equal(sent("execute").length, 0);
 assert.equal(note(), "The preview is updating. Check it, then press the button again.");
@@ -792,7 +794,7 @@ tap(run());
 assert.equal(sent("execute").length, 0);
 assert.equal(pending().join(), "preview");
 await serve("preview");
-assert.ok(!problem()); assert.equal(label(), "Make 3 lines");
+assert.ok(!problem()); assert.equal(label(), "Make 2 lines");
 ''')
 
     def test_announcements_do_not_repeat_what_did_not_change(self):
@@ -800,7 +802,7 @@ assert.ok(!problem()); assert.equal(label(), "Make 3 lines");
 await open();
 await choose(1);
 await wait(500);
-assert.equal(lastSaid(), "Makes 3 lines: " + model.area + ", " + model.around + " around.");
+assert.equal(lastSaid(), "Makes 2 lines: " + model.area + ", " + model.around + " around.");
 const heard = spoken.length;
 await pick("sel-style", "");
 while (pending().includes("preview")) await serve("preview");
@@ -950,7 +952,7 @@ assert.ok(locked(run()) && !$("main-body").inert);
 assert.equal(sent("close_window").length, 0);
 ''', query="changes")
 
-    def test_regions_that_come_back_as_they_were_stay_chosen(self):
+    def test_another_view_in_revit_changes_nothing_here(self):
         self.run_page(r'''
 await open();
 await choose(1);
@@ -958,11 +960,26 @@ await python("!other-view");
 tap(run());
 await serve("execute");
 assert.ok(said.execute.result.why.startsWith("Go back to the view Level 1"), said.execute.result.why);
+assert.equal(pending().length, 0, "what the page shows is still right"); assert.equal(chosen().join(), "1");
+assert.equal(banner(), said.execute.result.why); assert.ok(!locked(run()));
+await python("!same-view");
+tap(run());
+await serve("execute");
+assert.equal(sent("close_window").length, 1);
+''')
+
+    def test_regions_that_come_back_as_they_were_stay_chosen(self):
+        self.run_page(r'''
+await open();
+await choose(1);
+await python("!other-option");
+tap(run());
+await serve("execute");
+assert.ok(said.execute.result.why.startsWith("Another design option"), said.execute.result.why);
 await serve("init_data");
 assert.equal(chosen().join(), "1", "nothing has changed, so the choice is not thrown away");
 await serve("preview");
 assert.equal(banner(), said.execute.result.why);
-await python("!same-view");
 tap(run());
 await serve("execute");
 assert.equal(sent("close_window").length, 1);

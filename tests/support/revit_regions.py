@@ -138,6 +138,9 @@ class FilledRegion(Element):
     def GetBoundaries(self):
         return self.loops
 
+    def GetTypeId(self):
+        return self.kind
+
     @staticmethod
     def IsValidFilledRegionTypeId(doc, key):
         return isinstance(doc.GetElement(key), FilledRegionType)
@@ -145,6 +148,10 @@ class FilledRegion(Element):
     @staticmethod
     def GetValidLineStyleIdsForFilledRegion(doc):
         return [style.Id for style in doc.styles]
+
+
+if not hasattr(Ellipse, "Distance"):
+    Ellipse.Distance = lambda self, point: min(point.DistanceTo(self.Evaluate(part / 400.0, True)) for part in range(401))         # near enough for its own middle and ends
 
 
 def _failing(self):
@@ -257,4 +264,16 @@ def project(family=False, year="2026", lines=None):
     doc.round[0].LineStyle = doc.styles[-1]
     doc.all_lines = doc.square + doc.round + doc.inner
     doc.uidoc = plain(Document=doc, Selection=Selection(doc))
+    real = doc.Delete
+
+    def delete(which):
+        """What was deleted can't be asked for anything anymore, unless it comes back."""
+        there = list(doc.all())
+        gone = real(which)
+        for element in there:
+            if element.Id in gone:
+                for name in ("LineStyle", "GeometryCurve", "Parameters", "SketchPlane", "OwnerViewId", "Pinned", "GroupId"):
+                    element.__dict__.pop(name, None)
+        return gone
+    doc.Delete = delete
     return doc
