@@ -1377,6 +1377,75 @@ found = built_in(Category(3))
 result = {"same": found == System.DayOfWeek.Wednesday, "in": found in set([System.DayOfWeek.Wednesday]), "text": str(found), "own": built_in(Category(77)) == System.DayOfWeek.Wednesday, "own_text": str(built_in(Category(77)))}
 """
 
+# The names for levels, with a hidden record that is made up. JSON and letters that aren't ASCII are what can go wrong here.
+STANDARDS_SCRIPT = r"""import sys, types, System
+
+sys.path.insert(0, case["lib"])
+class Named(object):
+    def __init__(self, **values): self.__dict__.update(values)
+class Entity(object):
+    def __init__(self, schema=None): self.schema, self.text = schema, u""
+    def IsValid(self): return self.schema is not None
+    Get = property(lambda self: {System.String: lambda name: self.text})
+    Set = property(lambda self: {System.String: lambda name, value: setattr(self, "text", value)})
+class DataStorage(object):
+    UniqueId, Id, entity = "one", 1, Entity()
+    def GetEntity(self, schema): return self.entity
+    def SetEntity(self, entity): self.entity = entity
+    @staticmethod
+    def Create(doc):
+        doc.stored.append(DataStorage())
+        return doc.stored[-1]
+class Schema(object):
+    made = None
+    @staticmethod
+    def Lookup(guid): return Schema.made
+class Builder(object):
+    def __init__(self, guid): self.guid = guid
+    def __getattr__(self, name): return lambda *args: None
+    def Finish(self):
+        Schema.made = self
+        return self
+class Change(object):
+    def __init__(self, doc, name): self.is_open = False
+    def Start(self):
+        self.is_open = True
+        return "Started"
+    def Commit(self):
+        self.is_open = False
+        return "Committed"
+    Assimilate = Commit
+    def HasStarted(self): return True
+    def HasEnded(self): return not self.is_open
+    def GetFailureHandlingOptions(self): return Builder(None)
+    def SetFailureHandlingOptions(self, options): pass
+    def Dispose(self): pass
+def module(name, **values):
+    made = types.ModuleType(name)
+    made.__dict__.update(values)
+    sys.modules[name] = made
+    return made
+storage = module("Autodesk.Revit.DB.ExtensibleStorage", Entity=Entity, DataStorage=DataStorage, Schema=Schema, SchemaBuilder=Builder, AccessLevel=Named(Public=1))
+errors = module("Autodesk.Revit.Exceptions", **dict((name, type(name, (Exception,), {})) for name in ("ArgumentException", "InvalidOperationException", "CorruptModelException", "ModificationForbiddenException",
+                                                                                                   "ModificationOutsideTransactionException", "RegenerationFailedException")))
+revit_db = module("Autodesk.Revit.DB", ExtensibleStorage=storage)
+module("Autodesk", Revit=module("Autodesk.Revit", DB=revit_db, Exceptions=errors))
+db = module("pyrevit.DB", TransactionStatus=Named(Started="Started", Committed="Committed", RolledBack="RolledBack"), Transaction=Change, TransactionGroup=Change, IFailuresPreprocessor=object,
+            FilteredElementCollector=lambda doc: Named(OfClass=lambda kind: doc.stored))
+module("pyrevit", DB=db)
+from bimxbert_web import standards
+doc = Named(stored=[], IsWorkshared=False)
+name = u"{floor} Fu\u00dfboden \u5b8c"
+made = standards.write(doc, dict(standards.FIRM, finish_name=name), [])
+again = standards.read(doc)
+try:
+    standards.write(doc, dict(standards.FIRM, workset=u"\u00dc|"), [])
+    why = u""
+except Exception as error:
+    why = u"{}".format(error)
+result = {"same": made["finish_name"] == name and again["finish_name"] == name, "own": sorted(again.own), "slab": again["slab_name"], "why": why.encode("unicode_escape"), "text": doc.stored[0].entity.text.encode("unicode_escape")}
+"""
+
 CHANGES_SCRIPT = r"""import sys, types, System
 
 sys.path[:0] = [case["lib"], case["support"]]
@@ -2059,6 +2128,19 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_a_category_in_revit_2022_on_netcore(self) -> None:
         self._compat_run(ironpython.NETCORE)
+
+    def _standards_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        result, details = self._run(runtime, STANDARDS_SCRIPT, {"lib": str(self.lib)})
+        self.assertEqual((result["same"], result["own"], result["slab"], result["why"].encode("ascii").decode("unicode_escape")), (True, ["finish_name"], "{floor} TOS", "Revit doesn't allow this in a name: |"), details)
+        self.assertEqual(json.loads(result["text"].encode("ascii").decode("unicode_escape"))["levels"], {"finish_name": "{floor} Fu\u00dfboden \u5b8c"}, details)
+
+    def test_names_for_levels_on_netfx(self) -> None:
+        self._standards_run(ironpython.NETFX)
+
+    def test_names_for_levels_on_netcore(self) -> None:
+        self._standards_run(ironpython.NETCORE)
 
     def _legend_run(self, runtime: str) -> None:
         self._engine(runtime)
