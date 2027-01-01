@@ -89,6 +89,7 @@ class Document:
     """``held`` is {id of an element: who has it}, and ``newer`` the ids that somebody has changed in the central model. ``refuses`` has Revit take a commit back."""
 
     IsDetached = False
+    unseen = ()             # ids of ``held`` that this copy of the project doesn't know of yet
 
     def __init__(self, workshared=False):
         self.stored, self.IsWorkshared, self.held, self.newer, self.refuses, self.changing, self.steps = [], workshared, {}, set(), False, 0, []
@@ -173,7 +174,7 @@ def modules():
     db = module("pyrevit.DB", TransactionStatus=plain("Started", "Committed", "RolledBack"), Transaction=Transaction, TransactionGroup=TransactionGroup, IFailuresPreprocessor=object,
                 FilteredElementCollector=lambda doc: types.SimpleNamespace(OfClass=lambda kind: list(doc.stored)), CheckoutStatus=plain("OwnedByOtherUser", "NotOwned"),
                 ModelUpdatesStatus=plain("UpdatedInCentral", "DeletedInCentral", "CurrentWithCentral"), WorksharingUtils=types.SimpleNamespace(
-                    GetCheckoutStatus=lambda doc, key: "OwnedByOtherUser" if key in _shared(doc).held else "NotOwned", GetWorksharingTooltipInfo=lambda doc, key: types.SimpleNamespace(Owner=doc.held[key]),
+                    GetCheckoutStatus=lambda doc, key: "OwnedByOtherUser" if key in _shared(doc).held and key not in doc.unseen else "NotOwned", GetWorksharingTooltipInfo=lambda doc, key: types.SimpleNamespace(Owner=doc.held[key]),
                     GetModelUpdatesStatus=lambda doc, key: "UpdatedInCentral" if key in _shared(doc).newer else "CurrentWithCentral"))
     kinds = ("ArgumentException", "InvalidOperationException", "CorruptModelException", "ModificationForbiddenException", "ModificationOutsideTransactionException", "RegenerationFailedException")
     errors = module("Autodesk.Revit.Exceptions", **{name: type(name, (Exception,), {}) for name in kinds})

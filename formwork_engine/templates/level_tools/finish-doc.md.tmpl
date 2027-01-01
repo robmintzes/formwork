@@ -4,6 +4,8 @@ On the ribbon: **{{ tab_display }} / {{ panel_display }} / Add Finish Levels**.
 
 Select slab levels. Each gets your firm's name and head for a slab level, and a finish level above it.
 
+A floor has two levels: the finish, which you walk on, and the slab a few inches below it. The head of a level is the symbol at its end, with its name and its height.
+
 ## Use it
 
 1. Open an elevation or a section, where levels are drawn.
@@ -13,21 +15,24 @@ Select slab levels. Each gets your firm's name and head for a slab level, and a 
 
 ## Good to know
 
-- **Names, heads, global parameter and workset** are your firm's. When this project does it differently, press **Change for this project** in the window. It is kept in the project, for everybody who works in it, and it is a step of its own
-  in Undo.
 - **The distance** between the two levels comes from a global parameter, such as Finish Floor Offset. The new levels are tied to it by a dimension in this view, so that they follow when it changes. A project without one can use another
   global parameter, have one made, or do with a distance that you type. Then the levels aren't tied to each other.
 - **When the global parameter changes later,** Revit decides which level of a floor moves. Pin the one that has to stay. The window says so when it isn't pinned.
 - **A level that is there never moves.** The tool looks again at the heights of all levels in the project when it is done, and takes everything back when one is another.
-- **Heads:** a level gets the head that has the firm's word in its name, such as AFF. When a project has none, or several, or only one that measures from another point, the level keeps the head that it has, and the window says so.
-- **Linked models:** levels of a linked model can be picked, too. The new ones here don't monitor them. When you want that, use Revit's own Copy/Monitor first, and then this tool on the levels that it makes.
-- **Workshared projects:** the tool borrows the levels before it changes them. What somebody else is editing stays as it is, and the window says who has it. A new level goes to the workset of the other one of its floor.
 - **Undo** takes all of it back in one step.
 - **The other level is there already?** Then it is used, and gets its name and head when they are other ones. When it isn't at the right height, it stays where it is, and none is made.
 - **What nothing is done for:** a level whose name says that it is a finish level, or doesn't say which floor it is, and one whose floor has another level that says it is the slab level. The list says why.
+- **Plan views** that are called exactly like a level can get its new name, too. That is a second step in Undo.
+
+## For your BIM manager
+
+- **Names, heads, global parameter and workset** are your firm's. When this project does it differently, press **Change for this project** in the window. It is kept in the project, for everybody who works in it, and it is a step of its own
+  in Undo.
+- **Heads:** a level gets the head that has the firm's word in its name, such as AFF. When a project has none, or several, or only one that measures from another point, the level keeps the head that it has, and the window says so.
+- **Linked models:** levels of a linked model can be picked, too. The new ones here don't monitor them. When you want that, use Revit's own Copy/Monitor first, and then this tool on the levels that it makes.
+- **Workshared projects:** the tool borrows the levels before it changes them. What somebody else is editing stays as it is, and the window says who has it. A new level goes to the workset of the other one of its floor.
 - **A linked level** that one of this project's levels stands for isn't copied: the one here is used. That is so when it is at the same height, and monitors that model or has the same floor in its name. When another one fits, too, or
   this project has a level of that floor at another height, nothing is done, and the list says so: select the one here instead.
-- **Plan views** that are called exactly like a level can get its new name, too. That is a second step in Undo.
 
 ## For developers
 

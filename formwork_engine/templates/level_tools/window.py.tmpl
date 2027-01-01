@@ -153,7 +153,9 @@ class LevelsWindow(WebToolWindow):
         name = sent.get("parameter") or u""
         if name and not sent.get("make"):
             return setup(there[name][1], name, there[name][0]) if name in there else (None, u"The global parameter {} isn't there anymore.".format(name))
-        text = sent.get("typed") or u""
+        if sent.get("typed") is None:
+            return None, u"Choose how far the slab is below the finish."
+        text = sent["typed"]
         feet = self.lengths.read(text)
         if feet is None:
             return None, u"Type how far a slab is below its finish." if not text.strip() else u"{} is not a length.".format(text.strip())
@@ -171,20 +173,27 @@ class LevelsWindow(WebToolWindow):
         return Names(standards.read(self.doc).values, standards.FIRM)
 
     def _heads(self):
-        """(head(role, level, is_new=False), [why a level doesn't get one]). ``head`` is the id of the level type that a level gets, or None. ``level`` is it, or the one that it is a copy of."""
-        found, kinds, why = standards.read(self.doc), reader.heads_of(self.doc), []
+        """(head(role, level, is_new=False), said()). ``head`` is the id of the level type that a level gets, or None. ``level`` is it, or the one that it is a copy of. ``said`` is [why some don't get one], once all have asked."""
+        found, kinds, why, words = standards.read(self.doc), reader.heads_of(self.doc), [], []
 
         def head(role, level, is_new=False):
             kind, reason = plan.head_for(kinds, found[role + "_head"], reader.base_of_level(self.doc, level), is_new)
+            words.append(found[role + "_head"])
             why.extend([reason] if reason and reason not in why else [])
             return kind
-        return head, why
+        return head, lambda: [each for each in [plan.no_head(kinds, words)] + why if each]
+
+    def _held(self, floor):
+        """Who is editing one of the levels of a floor, in a sentence, or "", as far as this copy of the project knows."""
+        held = [level for level in (floor.source, floor.partner) if level is not None and edited_by_another(self.doc, reader.element_of(self.doc, level))]
+        return u" ".join(u"{} is editing {}. Ask them to synchronize first.".format(writer.owner_of(self.doc, level.id), level.name) for level in held)
 
     def _floors(self, feet):
         """([(plan.Floor, "change", "same" or "skip")], [the linked level whose copy its other one is to be, or None], [why levels keep their heads]) for the levels that were picked."""
         levels, all_linked, role = reader.levels_of(self.doc), reader.linked_levels(self.doc), other(self.mode)
-        rows, twins, (head, why) = [], [], self._heads()
+        rows, twins, (head, said) = [], [], self._heads()
         for floor in plan.floors(self.picked, role, feet, levels, all_linked, self._names(), self.lengths.text):
+            floor.why = floor.why or self._held(floor)
             if not floor.why:
                 is_new = floor.source is None
                 floor.head = head(role, floor.picked, is_new)
@@ -196,7 +205,7 @@ class LevelsWindow(WebToolWindow):
             changes = floor.source is None or floor.renames or floor.partner_renames or floor.makes_partner or headed
             rows.append((floor, "skip" if floor.why else "change" if changes else "same"))
             twins.append(None if not floor.makes_partner else floor.linked if floor.source is None else plan.linked_for(floor.source, all_linked))
-        return rows, twins, why
+        return rows, twins, said()
 
     def _views(self, rows):
         """plan.view_names for the levels that get another name."""
@@ -209,7 +218,7 @@ class LevelsWindow(WebToolWindow):
     def _look(self, choices):
         """(what the page hears, what ``execute`` needs of it)"""
         setup, why = self._setup(choices)
-        found = {"problem": why, "distance": u"", "rows": [], "pair": None, "heads": [], "views": 0, "kept_views": [], "ready": False, "unmonitored": False, "loose": False}
+        found = {"problem": why, "distance": u"", "rows": [], "pair": None, "heads": [], "views": 0, "kept_views": [], "ready": False, "unmonitored": False, "loose": []}
         if setup is None:
             return found, None
         found["distance"] = self.lengths.text(setup.distance)
@@ -222,14 +231,14 @@ class LevelsWindow(WebToolWindow):
             found["rows"].append({"from": floor.picked.name, "linked": floor.source is None, "to": floor.name, "other": floor.partner_name if what else u"", "other_from": floor.partner.name if floor.partner_renames else u"",
                                   "what": what, "state": state, "why": floor.why, "notes": floor.notes, "height": self.lengths.text(floor.partner_z) if what else u""})
         found.update(heads=heads, views=len(views), kept_views=kept, ready=any(state == "change" for _, state in rows), unmonitored=any(state == "change" and floor.source is None for floor, state in rows),
-                     loose=bool(setup.parameter) and any(self._is_loose(floor) for floor, _ in rows))
+                     loose=[name for name in [self._loose(floor) for floor, state in rows if state == "change"] if name] if setup.parameter else [])
         return found, (setup, rows, twins, views)
 
     @staticmethod
-    def _is_loose(floor):
-        """Whether one level of a floor is there and isn't pinned, and gets tied to a new one."""
+    def _loose(floor):
+        """The name of the level of a floor that is there and isn't pinned, when it gets tied to a new one, or ""."""
         older = floor.source if floor.makes_partner else floor.partner if floor.source is None else None
-        return older is not None and not older.is_pinned
+        return older.name if older is not None and not older.is_pinned else u""
 
     def _look_at_pair(self, choices, setup, found):
         levels, all_linked, text = reader.levels_of(self.doc), reader.linked_levels(self.doc), (choices.get("height") or u"").strip()
@@ -248,10 +257,10 @@ class LevelsWindow(WebToolWindow):
             why, wrong = (u"{} is not a height.".format(text), u"height") if z is None and text else (u"", u"")
         if not why and z is None:
             why = u"Click where the finish level goes, or type how far it is above {}.".format(reference.name)
-        head, reasons = self._heads()
+        head, said = self._heads()
         heads = [head(role, reference, True) for role in (FINISH, SLAB)]
         found["pair"] = {"names": list(made["names"]), "heights": [self.lengths.text(each) if each is not None else u"" for each in made["heights"]], "why": why, "wrong": wrong}
-        return dict(found, heads=reasons, ready=not why, unmonitored=isinstance(reference, plan.Linked)), (setup, reference, made["names"], made["heights"], heads)
+        return dict(found, heads=said(), ready=not why, unmonitored=isinstance(reference, plan.Linked)), (setup, reference, made["names"], made["heights"], heads)
 
     def _told(self, choices, needed):
         """What the last ``plan`` was about, to the last digit: ids, names, heights, heads, the global parameter and the views. What the page writes is rounded, and doesn't say which element it means."""
@@ -275,7 +284,7 @@ class LevelsWindow(WebToolWindow):
         heads       [why levels keep the head that they have]
         views       how many plan views are called exactly like a level that gets another name, and "kept_views" [why others keep theirs]
         unmonitored whether new levels are made after linked ones: they don't monitor them, and Revit's own Copy/Monitor would
-        loose       whether a level that isn't pinned gets tied to a new one: when the global parameter changes later, Revit decides which of the two moves
+        loose       [names] of levels that aren't pinned and get tied to a new one: when the global parameter changes later, Revit decides which of the two moves
         ready       whether there is something to do"""
         self._at_home()
         choices = choices or {}
@@ -370,7 +379,7 @@ class LevelsWindow(WebToolWindow):
             why = [u"{}: {}".format(level.name, held[level.id]) for level in (floor.source, floor.partner) if level is not None and level.id in held]
             if why:
                 todo.remove((floor, twin))
-                failed.append({"name": floor.picked.name, "why": u" ".join(why)})
+                failed.append({"name": floor.picked.name, "why": u" ".join(why + [u"Run this on {} again when that is done.".format(floor.picked.name)])})
         if not todo:
             raise Refused(u" ".join(each["why"] for each in failed))
         results = writer.write(self.doc, self.title, [floor for floor, _ in todo], setup, [twin for _, twin in todo], warnings, more)
