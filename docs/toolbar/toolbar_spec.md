@@ -236,3 +236,10 @@ both PushButtons, views, sandbox) in the generated firm's **Views** panel. They 
 are `formwork_engine/templates/align_boxes/`; the generated bundles are `AlignScopeBox.pushbutton` and `AlignSectionBox.pushbutton` in
 `extensions/<extension>.extension/<tab>.tab/Views.panel`. They turn a box in plan until it is in line with what the user clicks, in a
 single undoable step; live Revit verification is required before production use.
+
+## Generated tool registration: 3D by Selection
+
+The opt-in `3d-by-selection` surface registers `3d-by-selection` (PushButton, views, Low risk, sandbox) in the generated firm's **Views**
+panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are `formwork_engine/templates/selection_3d/`; the
+generated bundle is `ThreeDBySelection.pushbutton` in `extensions/<extension>.extension/<tab>.tab/Views.panel`. It makes one 3D view with
+a section box in a single undoable step; live Revit verification is required before production use.
