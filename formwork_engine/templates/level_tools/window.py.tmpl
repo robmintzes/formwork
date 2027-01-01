@@ -172,7 +172,7 @@ class LevelsWindow(WebToolWindow):
     def _names(self):
         return Names(standards.read(self.doc).values, standards.FIRM)
 
-    def _heads(self):
+    def _heads(self, like=u""):
         """(head(role, level, is_new=False), said()). ``head`` is the id of the level type that a level gets, or None. ``level`` is it, or the one that it is a copy of. ``said`` is [why some don't get one], once all have asked."""
         found, kinds, why, words = standards.read(self.doc), reader.heads_of(self.doc), [], []
 
@@ -181,24 +181,24 @@ class LevelsWindow(WebToolWindow):
             words.append(found[role + "_head"])
             why.extend([reason] if reason and reason not in why else [])
             return kind
-        return head, lambda: [each for each in [plan.no_head(kinds, words)] + why if each]
+        return head, lambda: [each for each in [plan.no_head(kinds, words, like)] + why if each]
 
     def _is_held(self, element):
         """Whether somebody else is editing an element, as far as this copy of the project knows. A detached one has no central model to ask."""
         return not self.doc.IsDetached and edited_by_another(self.doc, element)
 
     def _held(self, floor):
-        """Who is editing one of the levels of a floor, in a sentence, or ""."""
+        """[sentences] about who is editing one of the levels of a floor. That can be over: only borrowing them asks the central model, so the floor is tried all the same."""
         held = [level for level in (floor.source, floor.partner) if level is not None and self._is_held(reader.element_of(self.doc, level))]
-        return u" ".join(u"{} is editing {}. Ask them to synchronize first.".format(writer.owner_of(self.doc, level.id), level.name) for level in held)
+        return [u"{} was editing {} when this copy of the project last heard. If that is still so, this floor is left out.".format(writer.owner_of(self.doc, level.id), level.name) for level in held]
 
     def _floors(self, feet):
         """([(plan.Floor, "change", "same" or "skip")], [the linked level whose copy its other one is to be, or None], [why levels keep their heads]) for the levels that were picked."""
         levels, all_linked, role = reader.levels_of(self.doc), reader.linked_levels(self.doc), other(self.mode)
         rows, twins, (head, said) = [], [], self._heads()
         for floor in plan.floors(self.picked, role, feet, levels, all_linked, self._names(), self.lengths.text):
-            floor.why = floor.why or self._held(floor)
             if not floor.why:
+                floor.notes += self._held(floor)
                 is_new = floor.source is None
                 floor.head = head(role, floor.picked, is_new)
                 if floor.partner is not None:
@@ -261,7 +261,7 @@ class LevelsWindow(WebToolWindow):
             why, wrong = (u"{} is not a height.".format(text), u"height") if z is None and text else (u"", u"")
         if not why and z is None:
             why = u"Click where the finish level goes, or type how far it is above {}.".format(reference.name)
-        head, said = self._heads()
+        head, said = self._heads(reference.name)
         heads = [head(role, reference, True) for role in (FINISH, SLAB)]
         found["pair"] = {"names": list(made["names"]), "heights": [self.lengths.text(each) if each is not None else u"" for each in made["heights"]], "why": why, "wrong": wrong}
         return dict(found, heads=said(), ready=not why, unmonitored=isinstance(reference, plan.Linked)), (setup, reference, made["names"], made["heights"], heads)

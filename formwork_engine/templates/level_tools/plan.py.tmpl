@@ -69,18 +69,19 @@ def head_for(types, word, base, is_new=False):
     fits = [each for each in types if fold(word) in fold(each[1])]
     fits = [each for each in fits if each[2] == base] or fits
     if len(fits) == 1 and fits[0][2] != base and base is not None and not is_new:
-        return None, u"The level head {} measures from another point, so the head stays as it is.".format(fits[0][1])
+        return None, u"The level head {} measures from another point, so it isn't used.".format(fits[0][1])
     if len(fits) == 1:
         return fits[0][0], u""
     if not fits:
         return None, u""                # see no_head
-    return None, u"{} level heads have {} in their name ({}), so the head stays as it is.".format(len(fits), word, u", ".join(sorted(each[1] for each in fits)))
+    return None, u"{} level heads have {} in their name ({}), so none of them is used.".format(len(fits), word, u", ".join(sorted(each[1] for each in fits)))
 
 
-def no_head(types, words):
-    """A sentence about those words that no level type has in its name, or ""."""
+def no_head(types, words, like=u""):
+    """A sentence about those words that no level type has in its name, or "". ``like`` is the level that all are copies of, when all are new."""
     missing = [word for at, word in enumerate(words) if word not in words[:at] and not any(fold(word) in fold(each[1]) for each in types)]
-    return u"This project has no level head with {} in its name, so the levels keep the heads that they have.".format(u" or ".join(missing)) if missing else u""
+    end = u"the new levels get the head of {}".format(like) if like else u"the levels keep the heads that they have"
+    return u"This project has no level head with {} in its name, so {}.".format(u" or ".join(missing), end) if missing else u""
 
 
 # -- levels here and in a linked model ---------------------------------------------------------
