@@ -111,12 +111,13 @@ class Generated(unittest.TestCase):
 
 
 class ProjectTests(Generated):
-    def keep(self, doc=None, **values):
-        return self.standards.write(doc or self.doc, {**self.standards.FIRM, **values}, self.warnings)
+    def keep(self, doc=None, replaces=False, **values):
+        return self.standards.write(doc or self.doc, {**self.standards.FIRM, **values}, self.warnings, replaces)
 
     def raw(self, text, doc=None):
         """A record as another version of this tool, or nobody, would write it."""
         doc = doc or self.doc
+        doc.stored.clear()
         self.keep(doc)
         next(iter(doc.stored[-1].entities.values())).values["text"] = text
 
@@ -155,17 +156,30 @@ class ProjectTests(Generated):
             self.assertEqual(self.standards.problem("finish_name", name), "")
 
     def test_a_record_that_cant_be_used(self) -> None:
-        for text in ("", "{", "[]", "{}", '{"version": 1}', '{"version": "1", "changed": 5}'):
+        for text in ("", "{", "[]", "{}", '{"version": 1}', '{"version": "1", "changed": 5}', '{"version": 1, "changed": 5, "levels": []}', '{"version": 1, "levels": {"workset": "Ours"}}'):
             self.raw(text)
             found = self.standards.read(self.doc)
             self.assertEqual((found.values, found.own, found.trouble), (LEVEL_STANDARDS, set(), "This project has names of its own, but they can't be read. The ones of BIMxBert are used."))
         self.raw('{"version": 1, "changed": 5, "levels": {"slab_name": "{floor}", "workset": "Ours", "odd": "x", "slab_head": 7}}')
-        self.assertEqual(self.standards.read(self.doc).own, {"workset"}, "each that can be used is")
+        found = self.standards.read(self.doc)
+        self.assertEqual((found.own, found.trouble), ({"workset"}, "2 of this project's own names can't be used, so they are the one of BIMxBert."), "each that can be used is")
+        self.raw('{"version": 1, "changed": 5, "levels": {"slab_name": "{floor}"}}')
+        self.assertEqual(self.standards.read(self.doc).trouble, "1 of this project's own names can't be used, so it is the one of BIMxBert.")
         self.raw('{"version": 1, "changed": 5, "levels": {"slab_name": "{floor} ffl"}}')
         self.assertRegex(self.standards.read(self.doc).trouble, "don't go together")
-        self.raw('{"version": 1, "changed": 5, "levels": []}')
-        self.assertEqual((self.standards.read(self.doc).own, self.standards.read(self.doc).trouble), (set(), ""))
-        self.assertEqual(self.keep(workset="Mine").own, {"workset"}, "and it can be written anew")
+
+    def test_what_cant_be_read_is_only_replaced_on_purpose(self) -> None:
+        self.raw("?")
+        with self.assertRaisesRegex(self.refused, "can't be read. Save them anew"):
+            self.keep(workset="Mine")
+        self.assertEqual(next(iter(self.doc.stored[0].entities.values())).values["text"], "?")
+        self.assertEqual((self.keep(replaces=True, workset="Mine").own, len(self.doc.stored)), ({"workset"}, 1))
+
+    def test_a_schema_that_isnt_ours(self) -> None:
+        """Another add-in can have taken the id for something else."""
+        self.keep(workset="Ours")
+        revit_storage.Schema.registered[self.standards.SCHEMA].fields = ["other"]
+        self.assertRegex(self.standards.read(self.doc).trouble, "can't be read")
 
     def test_a_record_of_a_newer_version_is_left_alone(self) -> None:
         text = '{"version": 2, "changed": 5, "levels": {"workset": "Ours"}}'
@@ -174,6 +188,22 @@ class ProjectTests(Generated):
         with self.assertRaisesRegex(self.refused, "so this one can't change them"):
             self.keep(workset="Mine")
         self.assertEqual(next(iter(self.doc.stored[0].entities.values())).values["text"], text)
+        for text in ('{"version": 2, "names": {}}', '{"version": 3, "changed": "2030-01-01", "levels": "all"}'):
+            self.raw(text)
+            self.assertRegex(self.standards.read(self.doc).trouble, "a newer version", "whatever else is in it")
+            with self.assertRaisesRegex(self.refused, "so this one can't change them"):
+                self.keep(workset="Mine", replaces=True)
+
+    def test_what_a_project_has_said_stays(self) -> None:
+        """The toolbar of another firm can write, too. What it takes for granted can be an answer of this project."""
+        self.keep(finish_name="{floor} Finish")
+        ours = dict(self.standards.FIRM)
+        self.standards.FIRM.update(finish_name="{floor} Finish", slab_name="{floor} Slab")
+        found = self.standards.read(self.doc)
+        self.standards.write(self.doc, dict(found.values, distance_parameter="Topping"), self.warnings)
+        self.standards.FIRM.update(ours)
+        found = self.standards.read(self.doc)
+        self.assertEqual((found["finish_name"], found["distance_parameter"], found["slab_name"]), ("{floor} Finish", "Topping", "{floor} TOS"))
 
     def test_two_records_after_synchronizing(self) -> None:
         self.keep(workset="First")
@@ -196,6 +226,12 @@ class ProjectTests(Generated):
             self.keep(workset="Mine")
         self.doc.newer = set()
         self.assertEqual((self.standards.read(self.doc)["workset"], self.keep(workset="Mine")["workset"]), ("Ours", "Mine"))
+
+    def test_a_detached_project(self) -> None:
+        self.doc.IsWorkshared = True
+        self.keep(workset="Ours")
+        self.doc.IsDetached = True
+        self.assertEqual(self.keep(workset="Mine")["workset"], "Mine", "there is no central model to ask")
 
     def test_nothing_is_kept_when_revit_doesnt(self) -> None:
         self.doc.refuses = True

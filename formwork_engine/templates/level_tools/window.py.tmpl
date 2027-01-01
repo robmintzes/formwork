@@ -11,11 +11,10 @@ import os
 from pyrevit import DB, forms, revit
 from Autodesk.Revit.Exceptions import InvalidOperationException, OperationCanceledException
 from Autodesk.Revit.UI import PostableCommand, RevitCommandId
-from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
+from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectSnapTypes, ObjectType
 from {{ package }} import standards
 from {{ package }}.bridge import expose
 from {{ package }}.changes import Refused, edited_by_another, in_transaction, taken_back
-from {{ package }}.compat import eid, eid_int
 from {{ package }}.host import WebToolWindow, WebView2HostError
 from {{ package }}.log import log
 from {{ package }}.words import counted
@@ -31,6 +30,8 @@ TITLES = {PAIR: "Level Pair", FINISH: "Add Finish Levels", SLAB: "Add Slab Level
 HERE = os.path.dirname(os.path.abspath(__file__))
 WHAT = {PAIR: u"the level to take the extents from", FINISH: u"the slab levels", SLAB: u"the finish levels"}
 PICK_NOWHERE = "Nothing can be picked in this view. Open an elevation or a section."
+SNAPS = ObjectSnapTypes.Endpoints | ObjectSnapTypes.Midpoints | ObjectSnapTypes.Nearest | ObjectSnapTypes.Intersections | ObjectSnapTypes.Points | ObjectSnapTypes.WorkPlaneGrid
+GONE = u"{} isn't there anymore, or its linked model isn't loaded."
 SOMEBODYS = u"Somebody else is editing this view, and Revit has to give it a work plane for the click. Ask them to synchronize, or type the height."
 
 
@@ -90,7 +91,7 @@ class LevelsWindow(WebToolWindow):
         self.title = TITLES[mode]
         self.uidoc, self.doc, self.view_id, self.mode, self.picked = uidoc, uidoc.Document, uidoc.Document.ActiveView.Id, mode, picked
         self.lengths = reader.Lengths(self.doc)
-        self.clicked = None                         # (the text of a height that was clicked, its feet): the text is rounded
+        self.clicked = None                         # (the text of a height that was clicked, where that is): the text is rounded
         self.told, self.is_done = None, False       # what the page has heard of last: see _told
         WebToolWindow.__init__(self)
         self.Width, self.Height = 640, 720
@@ -101,6 +102,8 @@ class LevelsWindow(WebToolWindow):
             raise ValueError("The project this window was opened from is closed. Close this window, too.")
         if self.is_done:
             raise ValueError("The levels are done already.")
+        if self.doc.GetElement(self.view_id) is None:
+            raise ValueError("The view this window was opened in is gone. Close this window, too.")
 
     # -- names and distance
 
@@ -135,7 +138,7 @@ class LevelsWindow(WebToolWindow):
         if wrong:
             return {"wrong": wrong}
         try:
-            standards.write(self.doc, values, [])
+            standards.write(self.doc, values, [], replaces=True)
         except Refused as reason:
             return {"why": u"{}".format(reason)}
         self.told = None
@@ -165,52 +168,37 @@ class LevelsWindow(WebToolWindow):
     def _names(self):
         return Names(standards.read(self.doc).values, standards.FIRM)
 
-    def _setup(self, distance, base):
-        """(the writer.Setup, [why a level keeps its head]). ``base`` is the elevation base of the levels that were picked."""
-        found, heads, why = standards.read(self.doc), {}, []
-        kinds = reader.heads_of(self.doc)
-        for role in (FINISH, SLAB):
-            heads[role], reason = plan.head_for(kinds, found[role + "_head"], base)
-            why += [reason] if reason and reason not in why else []
+    def _setup(self, distance):
         feet, parameter, makes, _ = distance
-        return writer.Setup(self.doc.GetElement(self.view_id), heads, feet, parameter, makes, found["workset"]), why
+        return writer.Setup(self.doc.GetElement(self.view_id), feet, parameter, makes, standards.read(self.doc)["workset"])
 
-    def _base(self):
-        first = self.picked[0]
-        if isinstance(first, plan.Linked):
-            return next((reader.base_of(source.GetElement(source.GetElement(eid(first.id)).GetTypeId())) for link, source in reader.loaded_links(self.doc) if eid_int(link.Id) == first.link), None)
-        level = self.doc.GetElement(eid(first.id))
-        return reader.base_of(self.doc.GetElement(level.GetTypeId())) if level is not None else None
+    def _heads(self):
+        """(head(role, level, is_new=False), [why a level doesn't get one]). ``head`` is the id of the level type that a level gets, or None. ``level`` is it, or the one that it is a copy of."""
+        found, kinds, why = standards.read(self.doc), reader.heads_of(self.doc), []
 
-    def _floors(self, distance, setup):
-        """([(plan.Floor, "change", "same" or "skip")], [the linked level whose copy its other one is to be, or None]) for the levels that were picked."""
-        levels, all_linked, names = reader.levels_of(self.doc), reader.linked_levels(self.doc), self._names()
-        role, now, said = other(self.mode), dict((level.id, level) for level in levels), {}
-        picked, seen = [], set()
-        for each in self.picked:
-            note = u""
-            if isinstance(each, plan.Linked):
-                found = plan.here_for(each, levels, all_linked, names)
-                if len(found) == 1:
-                    note, each = u"{} here stands for it.".format(found[0].name), found[0]
-                elif found:
-                    note = u"{} here could stand for it, so a new level is made.".format(u" or ".join(level.name for level in found))
-            elif each.id in now:
-                each = now[each.id]             # as it is now: the window stays open while names change
-            key = isinstance(each, plan.Linked) and each.link, each.id
-            if key not in seen:
-                seen.add(key)
-                picked.append(each)
-                said[key] = note
-        rows, twins, upright = [], [], reader.linked_levels(self.doc, True)
-        for floor in plan.floors(picked, role, distance[0], levels, names, self.lengths.text):
-            key = isinstance(floor.picked, plan.Linked) and floor.picked.link, floor.picked.id
-            floor.notes = [each for each in (said[key],) if each] + floor.notes
-            headed = [level for level, one in ((floor.source, role), (floor.partner, other(role))) if level is not None and setup.heads[one] not in (None, level.kind)]
+        def head(role, level, is_new=False):
+            kind, reason = plan.head_for(kinds, found[role + "_head"], reader.base_of_level(self.doc, level), is_new)
+            why.extend([reason] if reason and reason not in why else [])
+            return kind
+        return head, why
+
+    def _floors(self, distance):
+        """([(plan.Floor, "change", "same" or "skip")], [the linked level whose copy its other one is to be, or None], [why levels keep their heads]) for the levels that were picked."""
+        levels, all_linked, role = reader.levels_of(self.doc), reader.linked_levels(self.doc), other(self.mode)
+        rows, twins, (head, why) = [], [], self._heads()
+        for floor in plan.floors(self.picked, role, distance[0], levels, all_linked, self._names(), self.lengths.text):
+            if not floor.why:
+                is_new = floor.source is None
+                floor.head = head(role, floor.picked, is_new)
+                if floor.partner is not None:
+                    floor.partner_head = head(other(role), floor.partner)
+                elif floor.makes_partner:               # one beside a level from here gets that one's head, rather than the architect's
+                    floor.partner_head = head(other(role), floor.picked, is_new) or (None if is_new else floor.source.kind)
+            headed = [level for level, kind in ((floor.source, floor.head), (floor.partner, floor.partner_head)) if level is not None and kind not in (None, level.kind)]
             changes = floor.source is None or floor.renames or floor.partner_renames or floor.makes_partner or headed
             rows.append((floor, "skip" if floor.why else "change" if changes else "same"))
-            twins.append(plan.linked_for(floor.source, upright, names) if floor.source is not None and floor.makes_partner else floor.linked if floor.makes_partner else None)
-        return rows, twins
+            twins.append(None if not floor.makes_partner else floor.linked if floor.source is None else plan.linked_for(floor.source, all_linked))
+        return rows, twins, why
 
     def _views(self, rows):
         """plan.view_names for the levels that get another name."""
@@ -223,34 +211,48 @@ class LevelsWindow(WebToolWindow):
     def _look(self, choices):
         """(what the page hears, what ``execute`` needs of it)"""
         distance = self._distance(choices)
+        found = {"problem": distance[3], "distance": u"", "rows": [], "pair": None, "heads": [], "views": 0, "kept_views": [], "ready": False, "unmonitored": False}
         if distance[0] is None:
-            return {"problem": distance[3], "distance": u"", "rows": [], "pair": None, "heads": [], "views": 0, "kept_views": [], "ready": False, "unmonitored": False}, None
-        setup, heads = self._setup(distance, self._base())
-        found = {"problem": u"", "distance": self.lengths.text(distance[0]), "rows": [], "pair": None, "heads": heads, "views": 0, "kept_views": [], "unmonitored": False}
+            return found, None
+        setup = self._setup(distance)
+        found["distance"] = self.lengths.text(distance[0])
         if self.mode == PAIR:
             return self._look_at_pair(choices, distance, setup, found)
-        rows, twins = self._floors(distance, setup)
+        rows, twins, heads = self._floors(distance)
         views, kept = self._views(rows)
         for floor, state in rows:
             what = u"new" if floor.makes_partner else u"renamed" if floor.partner_renames else u"there" if floor.partner is not None else u""
-            found["rows"].append({"from": floor.picked.name, "linked": floor.source is None, "to": floor.name, "other": floor.partner_name if what else u"", "what": what, "state": state, "why": floor.why, "notes": floor.notes,
-                                  "height": self.lengths.text(floor.partner_z) if what else u""})
-        found.update(views=len(views), kept_views=kept, ready=any(state == "change" for _, state in rows), unmonitored=any(state == "change" and floor.source is None for floor, state in rows))
+            found["rows"].append({"from": floor.picked.name, "linked": floor.source is None, "to": floor.name, "other": floor.partner_name if what else u"", "other_from": floor.partner.name if floor.partner_renames else u"",
+                                  "what": what, "state": state, "why": floor.why, "notes": floor.notes, "height": self.lengths.text(floor.partner_z) if what else u""})
+        found.update(heads=heads, views=len(views), kept_views=kept, ready=any(state == "change" for _, state in rows), unmonitored=any(state == "change" and floor.source is None for floor, state in rows))
         return found, (setup, rows, twins, views)
 
     def _look_at_pair(self, choices, distance, setup, found):
-        reference = self.picked[0]
-        text = (choices.get("height") or u"").strip()
-        up = self.clicked[1] if self.clicked is not None and self.clicked[0] == text else self.lengths.read(text)
-        z = reference.z + up if up is not None else None
-        made = plan.pair(choices.get("floor") or u"", z, distance[0], reader.levels_of(self.doc), self._names(), self.lengths.text)
-        why = made["why"] or (u"" if z is not None else u"{} is not a height.".format(text) if text else u"Click where the finish level goes, or type how far it is above {}.".format(reference.name))
+        levels, all_linked, text = reader.levels_of(self.doc), reader.linked_levels(self.doc), (choices.get("height") or u"").strip()
+        reference = plan.as_it_is(self.picked[0], levels, all_linked)
+        why = GONE.format(self.picked[0].name) if reference is None else plan.why_no_copy(reference)
+        if why:
+            found["pair"] = {"names": [u"", u""], "heights": [u"", u""], "why": why}
+            return found, None
+        up = self.lengths.read(text)
+        z = self.clicked[1] if self.clicked is not None and self.clicked[0] == text else reference.z + up if up is not None else None
+        made = plan.pair(choices.get("floor") or u"", z, distance[0], levels, self._names(), self.lengths.text)
+        why = made["why"] or standards.problem("workset", made["names"][0]) or (                # as for any name in Revit
+            u"" if z is not None else u"{} is not a height.".format(text) if text else u"Click where the finish level goes, or type how far it is above {}.".format(reference.name))
+        head, reasons = self._heads()
+        heads = [head(role, reference, True) for role in (FINISH, SLAB)]
         found["pair"] = {"names": list(made["names"]), "heights": [self.lengths.text(each) if each is not None else u"" for each in made["heights"]], "why": why}
-        return dict(found, ready=not why), (setup, reference, made)
+        return dict(found, heads=reasons, ready=not why), (setup, reference, made["names"], made["heights"], heads)
 
-    @staticmethod
-    def _told(found):
-        return dict((key, found[key]) for key in ("rows", "pair", "distance", "views"))
+    def _told(self, needed):
+        """What the last ``plan`` was about, to the last digit: ids, names, heights, heads, the global parameter and the views. What the page writes is rounded, and doesn't say which element it means."""
+        def plain(value):
+            if isinstance(value, (list, tuple)):
+                return [plain(each) for each in value]
+            if isinstance(value, (plan.Floor, plan.Level, plan.Linked)):
+                return [[name, plain(each)] for name, each in sorted(vars(value).items())]
+            return value
+        return needed and [needed[0].distance, needed[0].parameter, needed[0].makes, needed[0].workset, plain(needed[1:])]
 
     @expose
     def plan(self, choices=None):
@@ -258,16 +260,16 @@ class LevelsWindow(WebToolWindow):
         rename plan views, too, and for a pair "floor": the name of the new floor, "height": how far its finish is above the picked level}. Answers:
         problem     why there is no distance, in a sentence, or ""
         distance    as the project writes it
-        rows        [{"from": the picked level, "linked": whether it is in a linked model and gets a copy here, "to": its name then, "other": the other level of its floor, "what": "new", "renamed", "there" or "" (none is
-                    made, and "notes" say why), "height": of that one, "state": "change", "same" (nothing to do) or "skip", "why": a sentence, "notes": [sentences]}], for the two modes that add
+        rows        [{"from": the picked level, "linked": whether it is in a linked model and gets a copy here, "to": its name then, "other": the other level of its floor, "other_from": what that one is called now, when
+                    it gets another name, or "", "what": "new", "renamed", "there" or "" (none is made, and "notes" say why), "height": of that one, "state": "change", "same" (nothing to do) or "skip", "why": a sentence, "notes": [sentences]}], for the two modes that add
         pair        {"names": [finish, slab], "heights": [the same], "why": what is still in the way, or ""}, for a pair
         heads       [why levels keep the head that they have]
         views       how many plan views are called exactly like a level that gets another name, and "kept_views" [why others keep theirs]
         unmonitored whether new levels are made after linked ones: they don't monitor them, and Revit's own Copy/Monitor would
         ready       whether there is something to do"""
         self._at_home()
-        found, _ = self._look(choices or {})
-        self.told = self._told(found)
+        found, needed = self._look(choices or {})
+        self.told = self._told(needed)
         return found
 
     # -- in Revit
@@ -284,7 +286,7 @@ class LevelsWindow(WebToolWindow):
         def ask():
             with SelectionGuide(self.title, steps=1, uidoc=self.uidoc) as guide:
                 guide.step(1, prompt, hint="Esc to go back")
-                return self.uidoc.Selection.PickPoint(prompt)
+                return self.uidoc.Selection.PickPoint(SNAPS, prompt)
 
         def on_a_plane():
             plane = DB.Plane.CreateByNormalAndOrigin(view.ViewDirection, view.Origin)
@@ -300,8 +302,8 @@ class LevelsWindow(WebToolWindow):
             return {"height": None}
         except (Refused, InvalidOperationException) as reason:
             return {"height": None, "why": u"{}".format(reason) if isinstance(reason, Refused) else PICK_NOWHERE}
-        up = point.Z - self.picked[0].z
-        self.clicked = self.lengths.text(up, True), up
+        reference = plan.as_it_is(self.picked[0], reader.levels_of(self.doc), reader.linked_levels(self.doc)) or self.picked[0]
+        self.clicked = self.lengths.text(point.Z - reference.z, True), point.Z
         return {"height": self.clicked[0]}
 
     @expose
@@ -321,30 +323,35 @@ class LevelsWindow(WebToolWindow):
         self._at_home()
         choices = choices or {}
         found, needed = self._look(choices)
-        if not found["ready"] or self._told(found) != self.told:
-            self.told = self._told(found)
+        told, self.told = self.told, self._told(needed)
+        if not found["ready"] or self.told != told:
             return {"plan": found}
-        warnings, setup = [], needed[0]
-        more = self._keep_parameter(setup)
+        warnings, notes, setup = [], [], needed[0]
+        more = self._keep_parameter(setup, notes)
         try:
             done = self._make_pair(needed, warnings, more) if self.mode == PAIR else self._make_floors(needed, choices.get("views") is True, warnings, more)
         except Refused as reason:
             return {"why": u"{}".format(reason)}
-        self.is_done = True
-        done["notes"] = done["notes"] + [u"Revit says: {}".format(each) for each in sorted(set(warnings))]
+        done["notes"] = done["notes"] + notes + [u"Revit says: {}".format(each) for each in sorted(set(warnings))]
         return {"done": done}
 
-    def _keep_parameter(self, setup):
-        """[the work that has the project remember which global parameter says the distance], when it is another one than the standards say."""
+    def _keep_parameter(self, setup, notes):
+        """[the work that has the project remember which global parameter says the distance], when it is another one than the standards say. The levels don't depend on it, so a reason why it can't goes to ``notes``."""
         found = standards.read(self.doc)
         if not setup.parameter or setup.parameter == found["distance_parameter"]:
             return []
-        return [lambda: standards.write(self.doc, dict(found.values, distance_parameter=setup.parameter), [])]
+
+        def remember():
+            why = found.trouble or writer.tried(lambda: standards.write(self.doc, dict(found.values, distance_parameter=setup.parameter), []))[1]
+            if why:
+                notes.append(u"This project won't remember the global parameter {} for the next time. {}".format(setup.parameter, why))
+        return [remember]
 
     def _make_pair(self, needed, warnings, more):
-        setup, reference, made = needed
-        done = writer.write_pair(self.doc, self.title, reference, made["names"], made["heights"], setup, warnings, more)
-        return {"sentence": u"{} and {} are made.".format(*made["names"]), "notes": done.notes, "failed": []}
+        setup, reference, both, heights, heads = needed
+        done = writer.write_pair(self.doc, self.title, reference, both, heights, heads, setup, warnings, more)
+        self.is_done = True
+        return {"sentence": u"{} and {} are made.".format(*both), "notes": done.notes, "failed": []}
 
     def _make_floors(self, needed, with_views, warnings, more):
         setup, rows, twins, views = needed
@@ -359,15 +366,19 @@ class LevelsWindow(WebToolWindow):
         if not todo:
             raise Refused(u" ".join(each["why"] for each in failed))
         results = writer.write(self.doc, self.title, [floor for floor, _ in todo], setup, [twin for _, twin in todo], warnings, more)
+        self.is_done = True             # whatever becomes of the views
         good = [done for done, _ in results if done is not None]
         failed += [{"name": floor.picked.name, "why": why} for (floor, _), (done, why) in zip(todo, results) if done is None]
         renamed, made = sum(len(done.renamed) for done in good), sum(len(done.made) for done in good)
         parts = [u"{} renamed".format(counted(renamed, "level"))] * bool(renamed) + [u"{} made".format(counted(made, "new level") if not renamed else made)] * bool(made)
-        notes = [note for done in good for note in done.notes]
+        notes, loose = [note for done in good for note in done.notes], [done.loose for done in good if done.loose]
+        if loose:
+            notes.append(u"When {} changes later, Revit decides which level of a floor moves. Pin those that have to stay: {}.".format(setup.parameter, u", ".join(loose)))
+        changed = set(key for done in good for key in done.renamed)
+        of = dict((view[0], view[3]) for view in reader.plan_views(self.doc))
+        views = [each for each in views if of.get(each[0]) in changed]
         if with_views and views:
-            changed = set(key for done in good for key in done.renamed)
-            of = dict((view[0], view[3]) for view in reader.plan_views(self.doc))
-            number, kept = writer.rename_views(self.doc, u"{}: plan views".format(self.title), [each for each in views if of.get(each[0]) in changed], warnings)
+            number, kept = writer.rename_views(self.doc, u"{}: plan views".format(self.title), views, warnings)
             parts += [u"{} renamed".format(counted(number, "plan view"))] * bool(number)
             notes += kept
         return {"sentence": (u", ".join(parts) or u"The heads are set") + u".", "notes": notes, "failed": failed}
@@ -388,6 +399,8 @@ def why_not_here(doc):
     view = doc.ActiveView
     if view.ViewType not in (DB.ViewType.Elevation, DB.ViewType.Section) or view.IsTemplate:
         return "Open an elevation or a section first. Levels are drawn there."
+    if abs(abs(view.UpDirection.Z) - 1.0) > 1e-6:
+        return "This view is tilted. Open an elevation or a section that is upright."
     return ""
 
 

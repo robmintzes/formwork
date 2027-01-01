@@ -12,6 +12,8 @@ from tests.test_tool_ports import profile
 
 THIRD = 1 / 3
 OFFSET = {"distance": {"parameter": "Finish Floor Offset"}}
+GONE = "It isn't there anymore, or its linked model isn't loaded."
+LOOSE = "When Finish Floor Offset changes later, Revit decides which level of a floor moves. Pin those that have to stay: {}."
 
 
 class LevelsCase(unittest.TestCase):
@@ -41,6 +43,9 @@ class LevelsCase(unittest.TestCase):
     def new(self) -> dict[str, float]:
         return {name: z for name, z in self.doc.levels().items() if name not in self.before}
 
+    def kinds(self) -> list[str]:
+        return [each.Name for each in self.doc.elements.values() if isinstance(each, revit_levels.LevelType)]
+
     def head(self, name: str) -> str:
         return self.doc.GetElement(self.doc.level(name).kind).Name
 
@@ -65,23 +70,53 @@ class FinishTests(LevelsCase):
     def test_a_linked_level_that_one_here_stands_for(self) -> None:
         window = self.open("finish", linked=("LEVEL 2",))
         found = window.plan(OFFSET)
-        self.assertEqual((found["rows"][0]["from"], found["rows"][0]["notes"], found["unmonitored"]), ("Level 2", ["Level 2 here stands for it."], False))
+        self.assertEqual((found["rows"][0]["from"], found["rows"][0]["notes"], found["unmonitored"]), ("Level 2", ["LEVEL 2 in the linked model is Level 2 here."], False))
         window.execute(OFFSET)
         self.assertEqual(sorted(self.new()), ["Level 2 FFL", "Level 2 TOS"])
-        found = self.open("finish", "Level 2 TOS", linked=("LEVEL 2",)).plan(OFFSET)
-        self.assertEqual(len(found["rows"]), 1, "it is one floor, also when both were picked")
+
+    def test_a_linked_level_with_the_other_word(self) -> None:
+        """A level here can monitor it at the same height, and would get the wrong name."""
+        self.doc.arch.source.level("LEVEL 2")._name = "LEVEL 2 FFL"
+        window = self.open("finish", linked=("LEVEL 2 FFL",))
+        self.assertEqual([(row["state"], row["why"]) for row in window.plan(OFFSET)["rows"]], [("skip", "By its name this is a finish level, and not a slab level.")])
+        self.assertIn("plan", window.execute(OFFSET))
+        self.assertEqual(self.doc.levels(), self.before)
 
     def test_the_new_one_has_the_architects_extents(self) -> None:
         """The level here can be cut short in this view."""
         self.run_it("finish", "Level 2")
         self.assertEqual((self.doc.level("Level 2 TOS").extent, self.doc.level("Level 2 FFL").extent), (100.0, 200.0))
-        self.assertNotIn("8mm Head", [each.Name for each in self.doc.elements.values() if isinstance(each, revit_levels.LevelType)], "the architect's head doesn't stay")
+        self.assertNotIn("8mm Head", self.kinds(), "the architect's head doesn't stay")
 
     def test_a_linked_level_gets_a_copy_here(self) -> None:
         done = self.run_it("finish", linked=("LEVEL 10", "ROOF"))
         self.assertEqual(self.new(), {"LEVEL 10 TOS": 110.0, "LEVEL 10 FFL": round(110 + THIRD, 6), "ROOF TOS": 122.0, "ROOF FFL": round(122 + THIRD, 6)})
         self.assertEqual((done["sentence"], done["notes"]), ("4 new levels made.", []))
         self.assertFalse(any(self.doc.level(name).monitors for name in self.new()))
+
+    def test_the_other_level_gets_another_name(self) -> None:
+        self.doc.level("Level 3 FFL")._name = "LEVEL 3 F.F.L."
+        found = self.open("finish", "Level 3 TOS", "LEVEL 3 F.F.L.").plan(OFFSET)
+        self.assertEqual([(row["from"], row["other_from"], row["other"], row["what"], row["state"], row["notes"]) for row in found["rows"]],
+                         [("Level 3 TOS", "LEVEL 3 F.F.L.", "Level 3 FFL", "renamed", "change", ["LEVEL 3 F.F.L. was selected, too. It is the finish level of this floor."])])
+        self.assertEqual(self.window.execute(OFFSET)["done"]["sentence"], "1 level renamed.")
+        self.assertEqual(self.doc.levels(), self.before)
+
+    def test_heads_go_by_where_each_level_measures_from(self) -> None:
+        self.doc.level("Level 3 TOS").kind = self.doc.heads["TOS Head - Survey"].Id
+        found = self.open("finish", "Level 2", "Level 3 TOS").plan(OFFSET)
+        self.assertEqual(([row["state"] for row in found["rows"]], found["heads"]), (["change", "same"], []), "the third has the right one already")
+        self.window.execute(OFFSET)
+        self.assertEqual([self.head(name) for name in ("Level 2 TOS", "Level 3 TOS", "Level 3 FFL")], ["TOS Head", "TOS Head - Survey", "AFF Head"])
+        self.doc.level("Penthouse").kind = self.doc.heads["TOS Head - Survey"].Id
+        done = self.run_it("finish", "Penthouse")
+        self.assertEqual((self.head("Penthouse TOS"), self.head("Penthouse FFL"), done["notes"][:-1]), ("TOS Head - Survey", "TOS Head - Survey", []), "no finish head measures from there, so the new one shows its numbers as the slab does")
+        self.assertEqual(self.open("finish", "Penthouse TOS").plan(OFFSET)["heads"], ["The level head AFF Head measures from another point, so the head stays as it is."])
+
+    def test_a_linked_level_that_measures_from_another_point(self) -> None:
+        self.doc.arch.source.elements[self.doc.arch.source.level("ROOF").kind].base = 2
+        self.run_it("finish", linked=("ROOF",))
+        self.assertEqual([self.head(name) for name in ("ROOF TOS", "ROOF FFL")], ["8mm Head", "AFF Head"], "two slab heads, and none that measures from there")
 
     def test_only_the_heads(self) -> None:
         self.doc.level("Level 3 TOS").kind = self.doc.heads["Circle Head"].Id
@@ -92,9 +127,30 @@ class FinishTests(LevelsCase):
         for name in ("AFF Head", "TOS Head", "TOS Head - Survey"):
             del self.doc.elements[self.doc.heads[name].Id]
         found = self.open("finish", "Level 2").plan(OFFSET)
-        self.assertEqual(found["heads"], ["This project has no level head with AFF in its name, so the head stays as it is.", "This project has no level head with TOS in its name, so the head stays as it is."])
-        done = self.window.execute(OFFSET)["done"]
-        self.assertEqual((self.head("Level 2 TOS"), self.head("Level 2 FFL"), done["notes"]), ("Circle Head", "8mm Head", ["The level head 8mm Head came along from the linked model."]))
+        self.assertEqual(found["heads"], ["This project has no level head with TOS in its name, so the head stays as it is.", "This project has no level head with AFF in its name, so the head stays as it is."])
+        self.window.execute(OFFSET)
+        self.assertEqual((self.head("Level 2 TOS"), self.head("Level 2 FFL")), ("Circle Head", "Circle Head"), "a new one is like the one it was made for")
+        self.assertNotIn("8mm Head", self.kinds())
+        done = self.run_it("finish", linked=("ROOF",))
+        self.assertEqual((self.head("ROOF TOS"), self.head("ROOF FFL"), done["notes"]), ("8mm Head", "8mm Head", ["The level head 8mm Head came along from the linked model."]))
+
+    def test_a_head_that_more_hangs_on(self) -> None:
+        """It is only taken out again when nothing else goes with it."""
+        real = revit_levels.LevelType.__init__
+
+        def with_more(kind, doc, name, base=0):
+            real(kind, doc, name, base)
+            revit_levels.Element(doc, "More").hangs_on = kind.Id
+        with mock.patch.object(revit_levels.LevelType, "__init__", with_more):
+            done = self.run_it("finish", "Level 2")
+        self.assertIn("The level head 8mm Head came along from the linked model.", done["notes"])
+        self.assertIn("More", [each.Name for each in self.doc.elements.values()])
+        self.assertIn("8mm Head", self.kinds())
+
+    def test_revit_keeps_the_head(self) -> None:
+        with mock.patch.object(revit_levels.Document, "Delete", mock.Mock(side_effect=Refusal("No."))):
+            done = self.run_it("finish", "Level 1", "Level 2")
+        self.assertEqual((done["sentence"], done["notes"].count("The level head 8mm Head came along from the linked model.")), ("2 levels renamed, 2 made.", 1), "it costs no floor")
 
     def test_plan_views_are_renamed_when_asked_to(self) -> None:
         self.assertEqual(self.run_it("finish", "Level 2", views=True)["sentence"], "1 level renamed, 1 made, 2 plan views renamed.")
@@ -112,10 +168,10 @@ class FinishTests(LevelsCase):
         window.plan(OFFSET)
         real = self.tool.writer._copy_linked
 
-        def refuse(doc, linked, up, name, came):
+        def refuse(doc, linked, up, name, done):
             if name == "Level 1 FFL":
                 raise self.tool.Refused("Revit says no.")
-            return real(doc, linked, up, name, came)
+            return real(doc, linked, up, name, done)
         with mock.patch.object(self.tool.writer, "_copy_linked", refuse):
             done = window.execute(OFFSET)["done"]
         self.assertEqual((done["sentence"], done["failed"]), ("1 level renamed, 1 made.", [{"name": "Level 1", "why": "Revit says no."}]))
@@ -170,16 +226,31 @@ class FinishTests(LevelsCase):
         with mock.patch.object(revit_levels.GlobalParameter, "LabelDimension", lower):
             self.assertEqual(window.execute(OFFSET), {"why": "Level 2 TOS would not be at the height that it should have."})
         self.assertEqual(self.doc.levels(), self.before)
-        real_floor = self.tool.writer._floor
+        penthouse, why = self.doc.level("Penthouse"), "Penthouse was there before, and would have been moved or cut off from what it monitors. So nothing was changed."
+        for mode, names, choices in (("finish", ("Level 2", "Penthouse"), OFFSET), ("finish", ("Level 2",), OFFSET), ("slab", ("Level 2",), OFFSET), ("pair", ("Level 2",), {**OFFSET, "floor": "Level 4", "height": "20'"})):
+            window = self.open(mode, *names)
+            window.plan(choices)
+            with mock.patch.object(self.tool.writer, "_put_away_heads", lambda doc, name, done: setattr(penthouse, "ProjectElevation", 61.0)):
+                self.assertEqual(window.execute(choices), {"why": why})
+            self.assertEqual(self.doc.levels(), self.before, "also one that nobody has picked")
 
-        def another(doc, *args):
-            doc.level("Penthouse").ProjectElevation += 1
-            return real_floor(doc, *args)
-        window = self.open("finish", "Level 2", "Penthouse")
+    def test_a_level_goes_on_monitoring(self) -> None:
+        window = self.open("finish", "Level 2")
         window.plan(OFFSET)
-        with mock.patch.object(self.tool.writer, "_floor", another):
-            self.assertIn("why", window.execute(OFFSET))
-        self.assertEqual(self.doc.levels(), self.before, "also when another floor's work did it")
+        with mock.patch.object(self.tool.writer, "_give_head", lambda level, kind: level.monitors.clear()):
+            self.assertRegex(window.execute(OFFSET)["why"], "^Level 2 was there before")
+        self.assertTrue(self.doc.level("Level 2").monitors)
+
+    def test_a_new_level_that_moves_at_the_end(self) -> None:
+        window = self.open("finish", "Level 2")
+        window.plan(OFFSET)
+        with mock.patch.object(self.tool.writer, "_put_away_heads", lambda doc, name, done: setattr(doc.level("Level 2 FFL"), "ProjectElevation", 15.0)):
+            self.assertEqual(window.execute(OFFSET), {"why": "A new level would not be at the height that it should have. So nothing was changed."})
+        self.assertEqual(self.doc.levels(), self.before)
+
+    def test_levels_that_arent_pinned(self) -> None:
+        self.doc.level("Level 1").Pinned = True
+        self.assertEqual(self.run_it("finish", "Level 1", "Level 2", "Penthouse")["notes"], [LOOSE.format("Level 2 TOS, Penthouse TOS")])
 
     def test_without_a_place_for_the_dimension(self) -> None:
         self.doc.level("Level 2").extent = None
@@ -189,25 +260,32 @@ class FinishTests(LevelsCase):
 
     def test_a_label_that_revit_doesnt_take(self) -> None:
         self.doc.takes_labels = False
-        self.assertEqual(self.run_it("finish", "Level 2")["notes"], ["They aren't tied to each other. Revit doesn't take Finish Floor Offset as the label of the dimension between them."])
+        self.assertEqual(self.run_it("finish", "Level 2")["notes"], ["They aren't tied to each other. Revit doesn't take Finish Floor Offset as the label of the dimension between them."], "and there is no reason to pin anything")
         self.assertFalse([each for each in self.doc.elements.values() if isinstance(each, revit_levels.Dimension)], "and no dimension is left")
 
     def test_a_copy_that_monitors_is_said(self) -> None:
         self.doc.copies_monitor, self.doc.arch.transform = True, revit_levels.Transform(100.0, tilted=True)
-        done = self.run_it("finish", "Level 2")
-        self.assertEqual(done["notes"], ["Level 2 FFL monitors a level in a linked model, as the one that it was copied from. Look whether it should."])
+        monitors = "{} monitors a level in a linked model, as the one that it was copied from. Look whether it should."
+        self.assertEqual(self.run_it("finish", "Level 2")["notes"], [monitors.format("Level 2 FFL"), LOOSE.format("Level 2 TOS")])
+        self.assertEqual(self.run_it("pair", "Level 1", floor="Level 4", height="40'")["notes"], [monitors.format("Level 4 FFL"), monitors.format("Level 4 TOS")])
 
     def test_a_link_that_is_tilted(self) -> None:
         self.doc.arch.transform = revit_levels.Transform(100.0, tilted=True)
-        window = self.open("finish", linked=("LEVEL 10",))
-        window.plan(OFFSET)
-        self.assertEqual(window.execute(OFFSET), {"why": "The linked model with LEVEL 10 is tilted, so its levels can't be copied."})
+        why = "The linked model with LEVEL 10 is tilted, so its levels can't be copied."
+        self.assertEqual(self.open("finish", linked=("LEVEL 10",)).plan(OFFSET)["rows"][0]["why"], why)
+        found = self.open("pair", linked=("LEVEL 10",)).plan({**OFFSET, "floor": "Level 4", "height": "20'"})
+        self.assertEqual((found["pair"]["why"], found["ready"]), (why, False))
 
     def test_a_link_that_is_unloaded_meanwhile(self) -> None:
         window = self.open("finish", linked=("LEVEL 10",))
         found = window.plan(OFFSET)
+        source, self.doc.arch.source = self.doc.arch.source, None
+        self.assertEqual((found["ready"], window.execute(OFFSET)["plan"]["rows"][0]["why"]), (True, GONE))
+        choices, self.doc.arch.source = {**OFFSET, "floor": "Level 4", "height": "20'"}, source
+        window = self.open("pair", linked=("LEVEL 10",))
+        window.plan(choices)
         self.doc.arch.source = None
-        self.assertEqual((found["ready"], window.execute(OFFSET)), (True, {"why": "The linked model with LEVEL 10 isn't loaded anymore."}))
+        self.assertEqual(window.execute(choices)["plan"]["pair"]["why"], "LEVEL 10 isn't there anymore, or its linked model isn't loaded.")
 
     def test_only_what_the_page_has_shown_is_done(self) -> None:
         window = self.open("finish", "Level 2")
@@ -217,6 +295,30 @@ class FinishTests(LevelsCase):
             change()
             self.assertIn("plan", window.execute(OFFSET))
         self.assertEqual(window.execute(OFFSET)["done"]["sentence"], "1 level renamed.")
+
+    def test_what_the_page_shows_isnt_all_that_counts(self) -> None:
+        """Another parameter that says the same, another level with the same name, another head, and a height that only differs in what is rounded away."""
+        revit_levels.GlobalParameter(self.doc, "Topping", "Length", THIRD)
+        window = self.open("finish", "Level 3 TOS", "Level 2")
+
+        def swap():
+            old = self.doc.level("Level 3 FFL")
+            del self.doc.elements[old.Id]
+            Level(self.doc, "Level 3 FFL", old.ProjectElevation, self.doc.heads["AFF Head"])
+        before = window.plan(OFFSET)
+        for change, choices in ((lambda: None, {"distance": {"parameter": "Topping"}}), (lambda: None, {"distance": {"typed": "4\""}}), (swap, OFFSET), (lambda: setattr(self.doc.heads["AFF Head"], "_name", "Other"), OFFSET),
+                                (lambda: setattr(self.doc.level("Level 2"), "ProjectElevation", 14.0001), OFFSET)):
+            window.plan(OFFSET)
+            change()
+            found = window.execute(choices)["plan"]
+            self.assertEqual(found["rows"], before["rows"], "it reads the same")
+        self.assertIn("done", window.execute(OFFSET))
+
+    def test_the_view_is_gone(self) -> None:
+        window = self.open("finish", "Level 2")
+        del self.doc.elements[self.doc.section.Id]
+        with self.assertRaisesRegex(ValueError, "The view this window was opened in is gone"):
+            window.plan(OFFSET)
 
     def test_nothing_twice(self) -> None:
         self.run_it("finish", "Level 2")
@@ -231,7 +333,7 @@ class FinishTests(LevelsCase):
         window = self.open("finish", "Level 2")
         window.plan(OFFSET)
         self.doc.warns = ["Levels are close together."]
-        self.assertEqual(window.execute(OFFSET)["done"]["notes"], ["Revit says: Levels are close together."])
+        self.assertEqual(window.execute(OFFSET)["done"]["notes"][-1], "Revit says: Levels are close together.")
 
 
 class SlabTests(LevelsCase):
@@ -264,12 +366,33 @@ class DistanceTests(LevelsCase):
         self.doc.offset.kind = "Angle"
         self.assertEqual(self.window.init_data()["no_parameter"], "The global parameter Finish Floor Offset is not a length.")
         self.assertEqual(self.window.plan({"distance": {"typed": "4\"", "make": True}})["problem"], "The global parameter Finish Floor Offset is not a length.", "it is never changed")
+        self.doc.offset.kind, self.doc.offset.value, self.doc.offset.IsReporting = "Length", THIRD, True
+        data = self.window.init_data()
+        self.assertEqual((data["parameters"], data["no_parameter"]), ([], "The global parameter Finish Floor Offset only reports a dimension, so it can't say the distance."))
+
+    def test_one_without_a_value(self) -> None:
+        revit_levels.GlobalParameter(self.doc, "Later", "Length", None)
+        self.assertEqual([each["name"] for each in self.open("finish", "Level 2").init_data()["parameters"]], ["Finish Floor Offset"])
 
     def test_another_one_is_remembered_in_the_project(self) -> None:
         self.without(Topping=0.25)
         self.run_it("finish", "Level 2", distance={"parameter": "Topping"})
         self.assertEqual(self.new()["Level 2 FFL"], 14.25)
         self.assertEqual((self.tool.standards.read(self.doc)["distance_parameter"], self.open("finish", "Level 1").init_data()["parameter"]), ("Topping", "Topping"))
+
+    def test_when_the_project_cant_remember_it(self) -> None:
+        """The levels don't depend on that."""
+        self.without(Topping=0.25)
+        write = self.tool.standards.write
+        write(self.doc, dict(self.tool.standards.FIRM, workset="Levels"), [])
+        self.doc.IsWorkshared, self.doc.held = True, {self.doc.stored[0].Id: "jdoe"}
+        done = self.run_it("finish", "Level 2", distance={"parameter": "Topping"})
+        self.assertEqual((done["sentence"], done["notes"][-1]), ("1 level renamed, 1 made.", "This project won't remember the global parameter Topping for the next time. jdoe is changing the names for this project. Ask them to synchronize, then try again."))
+        record = next(iter(self.doc.stored[0].entities.values()))
+        self.doc.held, record.values["text"] = {}, '{"version": 1, "changed": 5, "levels": {"slab_name": "{floor}"}}'
+        done = self.run_it("finish", "Level 1", distance={"parameter": "Topping"})
+        self.assertRegex(done["notes"][-1], "for the next time. 1 of this project's own names can't be used")
+        self.assertIn('"{floor}"', record.values["text"], "and what can't be used isn't written over")
 
     def test_it_is_only_remembered_when_something_was_done(self) -> None:
         self.without(Topping=0.25)
@@ -321,6 +444,14 @@ class NamesTests(LevelsCase):
         self.doc.refuses = True
         self.assertIn("why", window.keep_names({**values, "finish_name": "{floor} FIN"}))
 
+    def test_names_that_cant_be_read_are_replaced(self) -> None:
+        window = self.open("finish", "Level 2")
+        values = window.init_data()["names"]["values"]
+        window.keep_names({**values, "finish_name": "{floor} FIN"})
+        next(iter(self.doc.stored[0].entities.values())).values["text"] = "?"
+        self.assertRegex(window.init_data()["names"]["trouble"], "can't be read")
+        self.assertEqual(window.keep_names({**values, "workset": "Grids"})["data"]["names"]["own"], ["workset"], "somebody has pressed the button for it")
+
     def test_names_change_what_will_happen(self) -> None:
         window = self.open("finish", "Level 2")
         window.plan(OFFSET)
@@ -343,7 +474,8 @@ class PairTests(LevelsCase):
     def test_what_is_still_missing(self) -> None:
         window = self.open("pair", "Level 2")
         for more, why in (({}, "Type the name of the floor, such as Level 2."), ({"floor": "Level 4"}, "Click where the finish level goes, or type how far it is above Level 2."), ({"floor": "Level 4", "height": "up"}, "up is not a height."),
-                          ({"floor": "Level 3", "height": "20'"}, "There is a level Level 3 TOS already."), ({"floor": "Level 4", "height": "-14'"}, "Level 1 is at 0' - 0\" already.")):
+                          ({"floor": "level 3", "height": "20'"}, "This floor has a level Level 3 TOS already. To add its other one, use Add Finish Levels or Add Slab Levels."), ({"floor": "Level 4", "height": "-14'"}, "Level 1 is at 0' - 0\" already."),
+                          ({"floor": "Level 4; 5", "height": "20'"}, "Revit doesn't allow this in a name: ;")):
             found = window.plan({**OFFSET, **more})
             self.assertEqual((found["pair"]["why"], found["ready"]), (why, False))
 
@@ -387,8 +519,20 @@ class PairTests(LevelsCase):
         window, choices = self.open("pair", "Level 2"), {**OFFSET, "floor": "Level 4", "height": "20'"}
         window.plan(choices)
         self.doc.level("Level 2").ProjectElevation = 15.0
-        self.assertEqual(window.execute(choices), {"why": "Level 2 has moved since the window looked."})
-        self.assertNotIn("Level 4 FFL", self.doc.levels())
+        self.assertEqual(window.execute(choices)["plan"]["pair"]["heights"][0], "35' - 0\"")
+        self.tool.uidoc.Selection.answers = [XYZ(3, 5, 34.01)]
+        self.assertEqual(window.pick_height(), {"height": "19' - 0\""})
+        self.doc.level("Level 2").ProjectElevation = 16.0
+        self.assertEqual(window.plan({**choices, "height": "19' - 0\""})["pair"]["heights"][0], "34' - 0\"", "what was clicked stays there")
+
+    def test_heads_of_a_pair(self) -> None:
+        """Both are new, so the firm's head counts, also when the one from here measures from another point."""
+        self.doc.level("Level 2").kind = self.doc.heads["TOS Head - Survey"].Id
+        self.run_it("pair", "Level 2", floor="Level 4", height="20'")
+        self.assertEqual((self.head("Level 4 FFL"), self.head("Level 4 TOS")), ("AFF Head", "TOS Head - Survey"))
+        del self.doc.elements[self.doc.heads["AFF Head"].Id]
+        found = self.open("pair", "Level 1").plan({**OFFSET, "floor": "Level 5", "height": "80'"})
+        self.assertEqual(found["heads"], ["This project has no level head with AFF in its name, so the head stays as it is."])
 
 
 class SharedTests(LevelsCase):
@@ -402,17 +546,32 @@ class SharedTests(LevelsCase):
         self.run_it("finish", "Level 1", "Level 2", linked=("LEVEL 10",))
         self.assertEqual([self.workset(name) for name in ("Level 1 FFL", "Level 2 FFL", "LEVEL 10 TOS", "LEVEL 10 FFL")], ["Shell", "Shared Levels and Grids", "Shared Levels and Grids", "Shared Levels and Grids"],
                          "a new one is where the other of its floor is, and one from a link where levels belong")
+        self.run_it("pair", "Level 2 TOS", floor="Level 4", height="20'")
+        self.run_it("pair", linked=("ROOF",), floor="Bulkhead", height="10'")
+        self.run_it("pair", "Level 1 TOS", floor="Level 5", height="80'")
+        self.assertEqual([self.workset(name) for name in ("Level 4 FFL", "Level 4 TOS", "Bulkhead FFL", "Level 5 FFL")], ["Shared Levels and Grids"] * 3 + ["Shell"])
+
+    def test_a_workset_that_revit_keeps(self) -> None:
+        """Revit can say no without an exception."""
+        self.doc.level("Level 2").workset, self.doc.keeps_worksets = 2, True
+        why = "{} is on the workset Shell, because Revit doesn't let it be moved to Shared Levels and Grids."
+        self.assertEqual(self.run_it("finish", "Level 2", linked=("LEVEL 10",))["notes"][:-1], [why.format("Level 2 FFL"), why.format("LEVEL 10 TOS")])
+
+    def test_a_detached_project(self) -> None:
+        """It is workshared, and has no central model to ask."""
+        self.doc.IsDetached, self.doc.answers = True, False
+        self.assertEqual(self.run_it("finish", "Level 2", views=True)["sentence"], "1 level renamed, 1 made, 2 plan views renamed.")
 
     def test_no_such_workset(self) -> None:
         self.doc.worksets[2].Name = "Grids"
-        self.assertEqual(self.run_it("finish", linked=("LEVEL 10",))["notes"][0], "LEVEL 10 TOS is on the active workset, because there is no workset Shared Levels and Grids.")
+        self.assertEqual(self.run_it("finish", linked=("LEVEL 10",))["notes"], ["LEVEL 10 TOS is on the workset Shell, because there is no workset Shared Levels and Grids."])
 
     def test_a_workset_that_somebody_is_editing(self) -> None:
         self.doc.worksets[2].held = "jdoe"
         self.doc.level("Level 2").workset = 2
         done = self.run_it("finish", "Level 2", linked=("LEVEL 10",))
-        self.assertEqual([each for each in done["notes"] if "workset" in each], ["Level 2 FFL is on the active workset, because jdoe is editing the one of Level 2 TOS.",
-                                                                                 "LEVEL 10 TOS is on the active workset, because jdoe is editing Shared Levels and Grids."])
+        why = "{} is on the workset Shell, because jdoe is editing Shared Levels and Grids."
+        self.assertEqual(done["notes"][:-1], [why.format("Level 2 FFL"), why.format("LEVEL 10 TOS")])
 
     def test_a_level_that_somebody_has(self) -> None:
         self.doc.held = {self.doc.level("Level 2").Id: "jdoe"}
@@ -431,6 +590,41 @@ class SharedTests(LevelsCase):
         self.doc.held = {plan_view.Id: "jdoe"}
         done = self.run_it("finish", "Level 2", views=True)
         self.assertEqual((done["sentence"], done["notes"][-1]), ("1 level renamed, 1 made, 1 plan view renamed.", "The view Level 2 keeps its name: jdoe is editing it."))
+
+    def test_the_views_dont_work_out(self) -> None:
+        """The levels are done by then, and the window says so."""
+        real, asked = self.tool.writer.borrow, []
+
+        def only_once(doc, ids):
+            asked.append(ids)
+            self.doc.answers = len(asked) == 1
+            return real(doc, ids)
+        with mock.patch.object(self.tool.writer, "borrow", only_once):
+            done = self.run_it("finish", "Level 2", views=True)
+        self.assertEqual((done["sentence"], done["notes"][-1]), ("1 level renamed, 1 made.", "The plan views keep their names. The central model doesn't answer, so nobody can tell who is editing what. Try again later."))
+        with self.assertRaisesRegex(ValueError, "done already"):
+            self.window.plan(OFFSET)
+
+    def test_revit_takes_the_views_back(self) -> None:
+        views = [each for each in self.doc.elements.values() if isinstance(each, revit_levels.ViewPlan) and each.Name == "Level 2"]
+        self.doc.held = {views[0].Id: "jdoe"}
+        real = self.tool.writer.rename_views
+
+        def refused(doc, *args):
+            doc.refuses = True
+            return real(doc, *args)
+        with mock.patch.object(self.tool.writer, "rename_views", refused):
+            done = self.run_it("finish", "Level 2", views=True)
+        self.assertEqual((done["sentence"], done["notes"][-2:]), ("1 level renamed, 1 made.", ["The view Level 2 keeps its name: jdoe is editing it.", "The plan views keep their names. Revit took the change back: it gave no reason."]))
+        self.doc.refuses, self.doc.held = False, {each.Id: "jdoe" for each in views}
+        self.assertEqual(self.tool.writer.rename_views(self.doc, "x", [(views[0].Id.Value, "A")], []), (0, ["The view Level 2 keeps its name: jdoe is editing it."]))
+        self.doc.held, self.doc.refuses_name = {}, "A"
+        self.assertEqual(self.tool.writer.rename_views(self.doc, "x", [(views[0].Id.Value, "A"), (views[1].Id.Value, "B")], []), (1, ["The view Level 2 keeps its name: This name is reserved."]))
+
+    def test_no_view_of_a_floor_that_was_done(self) -> None:
+        self.doc.held = {self.doc.level("Level 2").Id: "jdoe"}
+        with mock.patch.object(self.tool.writer, "rename_views", mock.Mock(side_effect=AssertionError)):
+            self.assertEqual(self.run_it("finish", "Level 2", "Penthouse", views=True)["sentence"], "1 level renamed, 1 made.")
 
 
 class CommandTests(LevelsCase):
@@ -458,9 +652,12 @@ class CommandTests(LevelsCase):
     def test_where_it_cant_be_used(self) -> None:
         self.doc.ActiveView = View(self.doc, "Plan", "FloorPlan")
         self.command("finish")
+        self.doc.ActiveView = self.doc.section
+        self.doc.section.UpDirection = XYZ(0, 0.6, 0.8)
+        self.command("finish")
         self.doc.IsFamilyDocument = True
         self.command("finish")
-        self.assertEqual(self.alerts, ["Open an elevation or a section first. Levels are drawn there.", "Open a project that can be changed first."])
+        self.assertEqual(self.alerts, ["Open an elevation or a section first. Levels are drawn there.", "This view is tilted. Open an elevation or a section that is upright.", "Open a project that can be changed first."])
 
     def test_a_view_where_nothing_can_be_picked(self) -> None:
         self.command("finish", Refusal("No."))

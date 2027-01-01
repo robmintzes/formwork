@@ -24,20 +24,22 @@ class Level(object):
 
 
 class Linked(object):
-    """One in a linked model, at its height here."""
+    """One in a linked model, at its height here. Nothing can be copied from a model that isn't upright."""
 
-    def __init__(self, link, id, name, z):
-        self.link, self.id, self.name, self.z = link, id, name, z
+    def __init__(self, link, id, name, z, is_upright=True):
+        self.link, self.id, self.name, self.z, self.is_upright = link, id, name, z, is_upright
 
 
 class Floor(object):
-    """What will become of one level that was picked: ``source`` is it, or None when it is made after ``linked``. ``why`` is a sentence when nothing is done for it."""
+    """What will become of one level that was picked: ``source`` is it, or None when it is made after ``linked``. ``why`` is a sentence when nothing is done for it. ``head`` and ``partner_head`` are the ids of the level
+    types that the two get, or None: whoever asks for the floors fills them in."""
 
     def __init__(self, picked, role):
         self.role, self.linked = role, picked if isinstance(picked, Linked) else None
         self.source = None if self.linked is not None else picked
         self.picked, self.floor, self.name, self.renames = picked, u"", u"", False
         self.partner, self.partner_name, self.partner_z, self.partner_renames, self.makes_partner = None, u"", None, False, False
+        self.head, self.partner_head = None, None
         self.why, self.notes = u"", []
 
 
@@ -45,14 +47,29 @@ def _near(one, other_one):
     return abs(one - other_one) <= NEAR
 
 
+def key_of(level):
+    return getattr(level, "link", None), level.id
+
+
+def as_it_is(level, levels, all_linked):
+    """A level as the project has it now, or None when it is gone: the window stays open while things change."""
+    return dict((key_of(each), each) for each in list(levels) + list(all_linked)).get(key_of(level))
+
+
+def why_no_copy(level):
+    """Why a level can't be copied, or ""."""
+    return u"" if getattr(level, "is_upright", True) else u"The linked model with {} is tilted, so its levels can't be copied.".format(level.name)
+
+
 # -- the head of a level -----------------------------------------------------------------------
 
-def head_for(types, word, base):
-    """(the id of the level type for a role, u""), or (None, why the level keeps the one that it has). ``types`` are [(id, name, elevation base)], ``word`` is what the name of the right one has in it, and ``base``
-    the elevation base of the level's own type: when several fit, the one that measures from there is it."""
+def head_for(types, word, base, is_new=False):
+    """(the id of the level type for a role, u""), or (None, why a level keeps the one that it has). ``types`` are [(id, name, elevation base)], ``word`` is what the name of the right one has in it, and ``base`` the
+    elevation base that the level has now: one that measures from another point would show another number. Only a level that ``is_new`` here gets that, when there is no other."""
     fits = [each for each in types if fold(word) in fold(each[1])]
-    if len(fits) > 1:
-        fits = [each for each in fits if each[2] == base] or fits
+    fits = [each for each in fits if each[2] == base] or fits
+    if len(fits) == 1 and fits[0][2] != base and base is not None and not is_new:
+        return None, u"The level head {} measures from another point, so the head stays as it is.".format(fits[0][1])
     if len(fits) == 1:
         return fits[0][0], u""
     if not fits:
@@ -85,50 +102,62 @@ def _named_like(linked, levels, others, names):
     return [level for level in found if floor and fold(names.floor_of(level.name)) == floor] or found
 
 
-def here_for(linked, levels, all_linked, names):
-    """[the levels here that can stand for one in a linked model]: one, when it is clear. First those that monitor that model at the same height, then those that monitor it and are called like it, then those
-    that don't monitor it and have the same floor and height."""
+def _same_floor(one, other_one, names):
+    floor = fold(names.floor_of(one.name))
+    return bool(floor) and floor == fold(names.floor_of(other_one.name))
+
+
+def here_for(linked, levels, all_linked, names, say):
+    """(the level here that stands for one in a linked model, or None, why nobody can tell, in a sentence, or ""). Revit only says which *model* a level monitors, and not which level in it. So it has to be at the same
+    height, and when that fits more than one, their floors have to tell. A level here with that name at another height is for the user to choose."""
     monitoring = [level for level in levels if linked.link in level.links]
     others = [each for each in all_linked if each.link == linked.link and each.id != linked.id]
-    floor = fold(names.floor_of(linked.name))
-    return ([level for level in monitoring if _near(level.z, linked.z)] or _named_like(linked, monitoring, others, names)
-            or [level for level in levels if linked.link not in level.links and floor and fold(names.floor_of(level.name)) == floor and _near(level.z, linked.z)])
+    there = [level for level in monitoring if _near(level.z, linked.z)]
+    if there and (len(there) > 1 or any(_near(each.z, linked.z) for each in others)):
+        fits = [level for level in there if _same_floor(level, linked, names)]
+        if len(fits) != 1 or any(_near(each.z, linked.z) and _same_floor(each, fits[0], names) for each in others):
+            return None, u"Nobody can tell which level here stands for it: {}. Select the level here instead.".format(u", ".join(level.name for level in there))
+        return fits[0], u""
+    if there:
+        return there[0], u""
+    named = _named_like(linked, monitoring, others, names)
+    if named:
+        return None, u"{} here is called like it and monitors that model, but is at {} and not at {}. Select the one here if that is the floor.".format(named[0].name, say(named[0].z), say(linked.z))
+    there = [level for level in levels if linked.link not in level.links and _same_floor(level, linked, names) and _near(level.z, linked.z)]
+    if len(there) > 1:
+        return None, u"Nobody can tell which level here stands for it: {}. Select the level here instead.".format(u", ".join(level.name for level in there))
+    return (there[0] if there else None), u""
 
 
-def linked_for(level, all_linked, names):
-    """The one level in a linked model that a level here monitors, or None when that isn't clear. Its copy has the extents that the architect gave it."""
-    there = [each for each in all_linked if each.link in level.links]
-    found = [each for each in there if _near(each.z, level.z)] or [
-        each for each in there if _named_like(each, [level], [one for one in there if one.link == each.link and one.id != each.id], names)]
-    return found[0] if len(found) == 1 else None
+def linked_for(level, all_linked):
+    """The one level in a linked model at the height of a level here that monitors it, or None when that isn't clear. Its copy has the extents that the architect gave it."""
+    found = [each for each in all_linked if each.link in level.links and _near(each.z, level.z)]
+    return found[0] if len(found) == 1 and found[0].is_upright else None
 
 
 # -- the floors --------------------------------------------------------------------------------
 
-def floors(picked, role, distance, levels, names, say):
+def floors(picked, role, distance, levels, all_linked, names, say):
     """What will become of the ``picked`` levels, [Level or Linked], which are the ``role`` of their floors: [Floor], in their order. Each gets its name, and the other level of its floor, ``distance`` feet above the
-    slab or below the finish. ``levels`` are all in the project, and ``say(feet)`` writes a height."""
-    taken, planned, made = {}, [], []           # {name in small letters: ids of those who have it}, and [(height, name)] of what this run makes
+    slab or below the finish. ``levels`` are all in the project, ``all_linked`` all in the linked models, and ``say(feet)`` writes a height."""
+    taken, planned = {}, []                     # {name in small letters: ids of those who have it}, and [(height, name)] of what this run makes
     for level in levels:
         taken.setdefault(fold(level.name), set()).add(level.id)
-    reserved = set()
-    for each in picked:
-        floor = Floor(each, role)
-        made.append(floor)
-        is_role, floor.floor = names.split(each.name)
-        if is_role == other(role):
-            floor.why = u"By its name this is a {} level, and not a {} level.".format(WHAT[other(role)], WHAT[role])
-        elif not floor.floor:
-            floor.why = u"Its name doesn't say which floor it is."
+    reserved, read = set(), dict((level.id, names.split(level.name)) for level in levels)
+    made = _one_each(picked, role, levels, all_linked, names, say)
+    for floor in made:
         if floor.why:
             continue
-        own = set() if floor.source is None else {floor.source.id}
+        each, own = floor.picked, set() if floor.source is None else {floor.source.id}
+        floor.why = _unreadable(floor.floor, names) or _rival(floor, own, levels, read, say)
+        if floor.why:
+            continue
         floor.name, floor.partner_name = names.name_for(floor.floor, role), names.name_for(floor.floor, other(role))
         floor.partner_z = each.z + (distance if role == SLAB else -distance)
-        floor.why = _in_the_way(floor.name, own, taken, reserved) or (_occupied(each.z, levels, planned, say) if floor.source is None else u"")
+        floor.why = _in_the_way(floor.name, own, taken, reserved) or (_occupied(each.z, levels, planned, say) or why_no_copy(each) if floor.source is None else u"")
         if floor.why:
             continue
-        _find_partner(floor, own, levels, taken, reserved, planned, names, say)
+        _find_partner(floor, own, levels, read, taken, reserved, planned, say)
         if floor.why:
             continue
         if floor.source is None:
@@ -137,7 +166,59 @@ def floors(picked, role, distance, levels, names, say):
             planned.append((floor.partner_z, floor.partner_name))
         floor.renames = floor.source is not None and floor.name != floor.source.name
         reserved.update((fold(floor.name), fold(floor.partner_name)))
+    return _without_partners(made)
+
+
+def _one_each(picked, role, levels, all_linked, names, say):
+    """A Floor for each level that was picked. The name of the picked one counts first: then a level here that stands for a linked one takes its place, once."""
+    made, seen = [], set()
+    for each in picked:
+        now, note = as_it_is(each, levels, all_linked), u""
+        floor = Floor(now or each, role)
+        is_role, floor.floor = names.split(floor.picked.name)
+        if now is None:
+            floor.why = u"It isn't there anymore, or its linked model isn't loaded."
+        elif is_role == other(role):
+            floor.why = u"By its name this is a {} level, and not a {} level.".format(WHAT[other(role)], WHAT[role])
+        elif floor.linked is not None:
+            here, why = here_for(now, levels, all_linked, names, say)
+            if here is not None:
+                note, floor = u"{} in the linked model is {} here.".format(now.name, here.name), Floor(here, role)
+                is_role, floor.floor = names.split(here.name)
+                why = u"By its name, {} here is a {} level, and not a {} level.".format(here.name, WHAT[other(role)], WHAT[role]) if is_role == other(role) else u""
+            floor.why = why
+        floor.why = floor.why or (u"" if floor.floor else u"Its name doesn't say which floor it is.")
+        if key_of(floor.picked) not in seen:
+            seen.add(key_of(floor.picked))
+            floor.notes += [note] * bool(note)
+            made.append(floor)
     return made
+
+
+def _without_partners(made):
+    """The floors without those of levels that are the other level of another one in the list: both of a floor can have been selected."""
+    partners, left = dict((floor.partner.id, floor) for floor in made if floor.partner is not None), []
+    for floor in made:
+        whose = partners.get(floor.source.id) if floor.source is not None else None
+        if whose is None or not floor.why:
+            left.append(floor)
+        else:
+            whose.notes.append(u"{} was selected, too. It is the {} level of this floor.".format(floor.source.name, WHAT[other(floor.role)]))
+    return left
+
+
+def _unreadable(floor, names):
+    """Why the levels of a floor wouldn't be taken for what they are afterwards, or ""."""
+    for role in (FINISH, SLAB):
+        if not names.reads_back(floor, role):
+            return u"The {} level would be called {}, and nobody could tell that from its name. Change the names for this project.".format(WHAT[role], names.name_for(floor, role))
+    return u""
+
+
+def _rival(floor, own, levels, read, say):
+    """Why it isn't clear that the picked level is the one of its floor, or "": another one says the same of itself."""
+    there = [level for level in levels if level.id not in own and read[level.id][0] == floor.role and fold(read[level.id][1]) == fold(floor.floor)]
+    return u"By its name, {} ({}) is the {} level of this floor.".format(there[0].name, say(there[0].z), WHAT[floor.role]) if there else u""
 
 
 def _in_the_way(name, own, taken, reserved):
@@ -156,15 +237,14 @@ def _occupied(z, levels, planned, say):
     return u"{} will be at this height already ({}).".format(there[0], say(z)) if there else u""
 
 
-def _find_partner(floor, own, levels, taken, reserved, planned, names, say):
+def _find_partner(floor, own, levels, read, taken, reserved, planned, say):
     """Find the other level of a floor, or plan to make it. What is at another height than it should be stays there, and nothing is made then."""
     role, what = other(floor.role), WHAT[other(floor.role)]
     found = []
     for level in levels:
-        if level.id not in own and fold(names.floor_of(level.name)) == fold(floor.floor):
-            is_role = names.role_of(level.name)
-            if is_role == role or is_role is None and _near(level.z, floor.partner_z):
-                found.append(level)
+        is_role, of_floor = read[level.id]
+        if level.id not in own and fold(of_floor) == fold(floor.floor) and (is_role == role or is_role is None and _near(level.z, floor.partner_z)):
+            found.append(level)
     if len(found) > 1:
         floor.notes.append(u"{} could each be its {} level, so none is made.".format(u" and ".join(level.name for level in found), what))
         return
@@ -197,9 +277,10 @@ def pair(typed, z, distance, levels, names, say):
         return {"names": (u"", u""), "heights": (None, None), "why": u"Type the name of the floor, such as Level 2."}
     both = names.name_for(floor, FINISH), names.name_for(floor, SLAB)
     heights = (z, z - distance) if z is not None else (None, None)
-    there = [level.name for level in levels if fold(level.name) in (fold(both[0]), fold(both[1]))]
-    if there:
-        return {"names": both, "heights": heights, "why": u"There is a level {} already.".format(there[0])}
+    why = _unreadable(floor, names)
+    there = [level.name for level in levels if fold(level.name) in (fold(both[0]), fold(both[1])) or fold(names.floor_of(level.name)) == fold(floor)]
+    if why or there:
+        return {"names": both, "heights": heights, "why": why or u"This floor has a level {} already. To add its other one, use Add Finish Levels or Add Slab Levels.".format(there[0])}
     for height in heights if z is not None else ():
         there = [level.name for level in levels if _near(level.z, height)]
         if there:
