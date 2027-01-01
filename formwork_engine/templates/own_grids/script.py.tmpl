@@ -104,6 +104,7 @@ class OwnGridsWindow(WebToolWindow):
         view filter, or "" for the usual one, "templates": [ids]}. Answers:
         problem     what is in the way, in a sentence, or ""
         ready       whether the button can be pressed
+        counted     whether "moves", "ours" and "same" say something: not when the workset or the kinds are still to be chosen
         filter      {"name", "there": whether there is one of that name already, "users": how many views and view templates have that one: it is changed for all of them}
         templates   [{"id", "name", "kind", "has": whether it does this already, "controls": whether it says which filters its views have. In one that doesn't, the filter changes nothing in the views}]
         moves       {"grids", "levels"} how many of this project's would go to the workset
@@ -113,7 +114,7 @@ class OwnGridsWindow(WebToolWindow):
         work, problem = self._work(choices or {})
         name = work.filter if work is not None else filter_name(True, True)
         there = reader.filter_named(self.doc, name)
-        found = {"problem": problem, "ready": not problem, "filter": {"name": name, "there": there is not None, "users": reader.users_of(self.doc, there) if there is not None else 0},
+        found = {"problem": problem, "ready": not problem, "counted": work is not None, "filter": {"name": name, "there": there is not None, "users": reader.users_of(self.doc, there) if there is not None else 0},
                  "templates": reader.templates(self.doc, there), "moves": {GRIDS: 0, LEVELS: 0}, "ours": {GRIDS: 0, LEVELS: 0}, "same": []}
         if work is not None:
             number = next((each["id"] for each in reader.here(self.doc) if each["name"] == work.workset), None)

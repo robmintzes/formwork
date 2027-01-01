@@ -13,8 +13,6 @@
     Detail: "Detail", DraftingView: "Drafting view", AreaPlan: "Area plan", EngineeringPlan: "Structural plan", Legend: "Legend"
   };
   var HAS = "Hides them already", LEFT = "Leaves filters to its views, so nothing would change";
-  // The one problem that still lets Python work out what would be shown.
-  var NO_TEMPLATES = "Choose at least one view template.";
   var MOVED = "Something has changed in Revit. Look again, then press again.";
   var WAIT = "Still looking at the project. Press again in a moment.";
   var STUCK = "This window didn't close. Use the X in its corner.";
@@ -133,7 +131,7 @@
       (many ? "their " : "its ") + amounts(sum, " and ") + " would still show. Revit goes by the name.";
   }
   // Whether the last answer was worked out for choices that Python could work with.
-  function workable() { return !!S.plan && (!S.plan.problem || (S.plan.problem === NO_TEMPLATES && !S.asked.templates.length)); }
+  function workable() { return !!S.plan && S.plan.counted; }
   function noneWords() {
     var list = kinds();
     if (!workable() || !list.length || list.some(function (kind) { return S.plan.ours[kind] > 0; })) return "";
@@ -153,7 +151,8 @@
     if (moves) parts.push("moves " + moves + " to " + (asked.make ? "it" : "the workset " + tidy(asked.workset)));
     var hides = "hides other " + word() + " in " + templatesWords(asked.templates.length);
     var words = !parts.length ? hides : parts.join(", ") + (parts.length > 1 ? ", and " : " and ") + hides;
-    return words.charAt(0).toUpperCase() + words.slice(1) + ".";
+    words = words.charAt(0).toUpperCase() + words.slice(1) + ".";
+    return thereWords() ? words + " Changes the view filter wherever it is used." : words;
   }
 
   /* ---------------------------------------------------------------- what is on screen */
