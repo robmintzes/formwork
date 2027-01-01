@@ -4,27 +4,32 @@ On the ribbon: **{{ tab_display }} / {{ panel_display }} / Level Pair**.
 
 Makes both levels of a new floor: the finish level, and the slab level below it. They are as long as a level that is there.
 
+A floor has two levels: the finish, which you walk on, and the slab a few inches below it. The head of a level is the symbol at its end, with its name and its height.
+
 ## Use it
 
 1. Open an elevation or a section, where levels are drawn.
 2. Select one level to take the length from, then click the button. For one in a linked model, press Esc at the first question.
 3. Type the name of the floor, such as Level 2.
-4. Press **Click in Revit** and click where the finish level goes, or type how far it is above the level that you selected. With a minus, it is below.
+4. Press **Pick the height in Revit** and click where the finish level goes, or type how far it is above the level that you selected. With a minus, it is below.
 5. Press the button at the bottom.
 
 ## Good to know
 
-- **Names, heads, global parameter and workset** are your firm's. When this project does it differently, press **Change for this project** in the window. It is kept in the project, for everybody who works in it, and it is a step of its own
-  in Undo.
 - **The distance** between the two levels comes from a global parameter, such as Finish Floor Offset. The new levels are tied to it by a dimension in this view, so that they follow when it changes. A project without one can use another
   global parameter, have one made, or do with a distance that you type. Then the levels aren't tied to each other.
 - **A level that is there never moves.** The tool looks again at the heights of all levels in the project when it is done, and takes everything back when one is another.
-- **Heads:** a level gets the head that has the firm's word in its name, such as AFF. When a project has none, or several, the new levels have the head of the one that you selected, and the window says so.
-- **Linked models:** levels of a linked model can be picked, too. The new ones here don't monitor them. When you want that, use Revit's own Copy/Monitor first, and then this tool on the levels that it makes.
-- **Workshared projects:** new levels go to the workset of the one that you selected, or, when that is in a linked model, to your firm's workset for levels.
 - **Undo** takes all of it back in one step.
 - **A height that you click** is taken exactly, though the field shows it rounded.
 - **Nothing is made on top of another level.** To give a level that is there its name and its other level, use Add Finish Levels or Add Slab Levels.
+
+## For your BIM manager
+
+- **Names, heads, global parameter and workset** are your firm's. When this project does it differently, press **Change for this project** in the window. It is kept in the project, for everybody who works in it, and it is a step of its own
+  in Undo.
+- **Heads:** a level gets the head that has the firm's word in its name, such as AFF. When a project has none, or several, the new levels have the head of the one that you selected, and the window says so.
+- **Linked models:** levels of a linked model can be picked, too. The new ones here don't monitor them. When you want that, use Revit's own Copy/Monitor first, and then this tool on the levels that it makes.
+- **Workshared projects:** new levels go to the workset of the one that you selected, or, when that is in a linked model, to your firm's workset for levels.
 
 ## For developers
 

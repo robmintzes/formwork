@@ -119,7 +119,9 @@ class HeadTests(unittest.TestCase):
         self.assertEqual(plan.head_for(self.TYPES, "aff", 0), (2, ""))
         self.assertEqual((plan.head_for(self.TYPES, "TOS", 0), plan.head_for(self.TYPES, "TOS", 1)), ((3, ""), (4, "")), "of two, the one that measures from the same place")
         self.assertEqual(plan.head_for(self.TYPES, "TOS", None), (None, "2 level heads have TOS in their name (TOS Head, TOS Head - Survey), so the head stays as it is."))
-        self.assertEqual(plan.head_for(self.TYPES, "SSL", 0), (None, "This project has no level head with SSL in its name, so the head stays as it is."))
+        self.assertEqual(plan.head_for(self.TYPES, "SSL", 0), (None, ""))
+        self.assertEqual([plan.no_head(self.TYPES, words) for words in (["SSL", "tos", "SSL", "Fin"], ["AFF", "TOS"], [])],
+                         ["This project has no level head with SSL or Fin in its name, so the levels keep the heads that they have.", "", ""])
 
     def test_one_that_measures_from_another_point(self) -> None:
         self.assertEqual(plan.head_for(self.TYPES, "AFF", 1), (None, "The level head AFF Head measures from another point, so the head stays as it is."), "it would show another number")

@@ -46,6 +46,11 @@ def tried(work):
 
 # -- who has what ----------------------------------------------------------------------------------------------
 
+def owner_of(doc, key):
+    """Who has an element."""
+    return refused(lambda: DB.WorksharingUtils.GetWorksharingTooltipInfo(doc, eid(key)).Owner)[0] or u"Somebody else"
+
+
 def borrow(doc, ids):
     """{id: why it can't be changed now}. In a workshared project, all of them are borrowed first, and at once: Revit would take a whole transaction back for one that somebody else has. Raises Refused when the central
     model doesn't answer."""
@@ -60,8 +65,7 @@ def borrow(doc, ids):
     found = {}
     for key in ids:
         if key not in got:
-            owner = refused(lambda: DB.WorksharingUtils.GetWorksharingTooltipInfo(doc, eid(key)).Owner)[0]
-            found[key] = u"{} is editing it.".format(owner or u"Somebody else")
+            found[key] = u"{} is editing it.".format(owner_of(doc, key))
         elif DB.WorksharingUtils.GetModelUpdatesStatus(doc, eid(key)) in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral):
             found[key] = u"Somebody has changed it in the central model. Reload Latest first."
     return found

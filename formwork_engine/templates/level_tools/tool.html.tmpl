@@ -37,7 +37,7 @@
           <label for="height" id="height-label">Height</label>
           <div class="lv-height">
             <input class="lv-short" type="text" id="height" autocomplete="off" spellcheck="false">
-            <button class="btn btn--secondary" id="btn-pick" type="button">Click in Revit</button>
+            <button class="btn btn--secondary" id="btn-pick" type="button">Pick the height in Revit</button>
           </div>
         </div>
         <ul class="lv-levels" id="pair-levels" hidden>
@@ -52,12 +52,11 @@
     <div class="lv-block" id="distance" hidden>
       <p class="lv-line" id="distance-line" hidden><span id="distance-words"></span> <button class="lv-link" id="btn-change-distance" type="button">Change</button></p>
       <fieldset class="lv-choices" id="distance-choices" hidden>
-        <legend>How far is the slab below the finish?</legend>
+        <legend id="distance-legend">How far is the slab below the finish?</legend>
         <div class="lv-options" id="distance-options"></div>
         <p class="ws-note" id="kept-note" hidden>This project will remember your choice.</p>
         <div class="lv-typed" id="typed-box" hidden>
-          <label for="typed">Distance</label>
-          <input class="lv-short" type="text" id="typed" autocomplete="off" spellcheck="false">
+          <input class="lv-short" type="text" id="typed" aria-labelledby="distance-legend" autocomplete="off" spellcheck="false">
           <label class="ws-check" id="make-row" hidden><input type="checkbox" id="make" checked><span class="ws-check__box" aria-hidden="true"><svg viewBox="0 0 20 20" focusable="false"><polyline points="4 10.5 8 14.5 16 6"/></svg></span><span id="make-words"></span></label>
           <p class="ws-note" id="untied" hidden>The two levels won't be tied to each other.</p>
         </div>
@@ -69,7 +68,7 @@
     <div class="lv-block" id="names" hidden>
       <p class="lv-line"><span id="names-words"></span> <button class="lv-link" id="btn-names" type="button" aria-expanded="false" aria-controls="names-panel">Change for this project</button></p>
       <div class="lv-panel" id="names-panel" role="group" aria-labelledby="btn-names" hidden>
-        <p class="ws-note lv-hint-text">{floor} is where the name of the floor goes. A head is a word in the name of a level type.</p>
+        <p class="ws-note lv-hint-text" id="names-hint"></p>
         <div class="lv-fields">
           <div class="lv-field" id="field-finish_name">
             <label for="name-finish_name">Name of a finish level</label>
