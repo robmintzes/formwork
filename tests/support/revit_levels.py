@@ -76,7 +76,7 @@ class Parameter:
 
     def Set(self, value):
         assert not self.IsReadOnly
-        self._put(value)
+        return self._put(value) is not False
 
 
 class Element:
@@ -116,6 +116,8 @@ class LevelType(Element):
 class Level(Element):
     """``monitors`` are links. ``extent`` is how far it reaches to the right in a section, or None when it isn't drawn."""
 
+    Pinned = False
+
     def __init__(self, doc, name, z, kind, monitors=(), extent=100.0):
         Element.__init__(self, doc, name)
         self.ProjectElevation, self.kind, self.monitors, self.extent, self.tied = z, kind.Id, list(monitors), extent, None
@@ -147,6 +149,8 @@ class Level(Element):
             return None
 
         def put(number):
+            if self.Document.keeps_worksets:
+                return False
             if self.Document.worksets[number].held:
                 raise Refusal("The workset is not editable.")
             self.workset = number
@@ -174,6 +178,10 @@ class Workset:
 
 
 class GlobalParameter(Element):
+    """One with the value None is one that nobody has given a value yet."""
+
+    IsReporting = False
+
     def __init__(self, doc, name, kind="Length", value=0.0):
         Element.__init__(self, doc, name)
         self.kind, self.value, self.labels = kind, value, []
@@ -187,7 +195,7 @@ class GlobalParameter(Element):
         return types.SimpleNamespace(GetDataType=lambda: self.kind)
 
     def GetValue(self):
-        return types.SimpleNamespace(Value=self.value)
+        return types.SimpleNamespace(Value=self.value) if self.value is not None else types.SimpleNamespace()
 
     def SetValue(self, value):
         self.Document.must_change()
@@ -217,7 +225,7 @@ class View(Element):
     def __init__(self, doc, name, kind="Section", level=None, plane=None, template=False, primary=None, scheme=None):
         Element.__init__(self, doc, name)
         self.ViewType, self.GenLevel, self.IsTemplate, self.primary, self.AreaScheme = kind, level, template, primary, scheme
-        self.ViewDirection, self.RightDirection, self.Origin = XYZ(0, -1, 0), XYZ(1, 0, 0), XYZ(0, 5, 0)
+        self.ViewDirection, self.RightDirection, self.UpDirection, self.Origin = XYZ(0, -1, 0), XYZ(1, 0, 0), XYZ(0, 0, 1), XYZ(0, 5, 0)
         self.SketchPlane = SketchPlane(plane) if plane is not None else None
 
     def GetPrimaryViewId(self):
@@ -225,7 +233,15 @@ class View(Element):
 
 
 class ViewPlan(View):
-    pass
+    @property
+    def AreaScheme(self):
+        if self.IsTemplate:
+            raise Refusal("A view template has no area scheme.")
+        return self.scheme
+
+    @AreaScheme.setter
+    def AreaScheme(self, value):
+        self.scheme = value
 
 
 class SketchPlane:
@@ -268,9 +284,12 @@ class Document(revit_storage.Document):
         return self.elements.get(key)
 
     def Delete(self, key):
+        """Whatever depends on an element goes with it, and Revit says what has."""
         self.must_change()
-        assert not any(isinstance(each, Level) and each.kind == key for each in self.elements.values()), "Revit would delete the levels with it"
-        del self.elements[key]
+        gone = [key] + [each.Id for each in self.elements.values() if isinstance(each, Level) and each.kind == key or getattr(each, "hangs_on", None) == key]
+        for each in gone:
+            del self.elements[each]
+        return gone
 
     def GetUnits(self):
         return "feet and inches"
@@ -340,8 +359,7 @@ def _copy_here(doc, keys, up):
     for key in keys:
         level = doc.GetElement(key)
         made.append(Level(doc, "Copy of " + level.Name, level.ProjectElevation + up.Z, doc.GetElement(level.kind), level.monitors if doc.copies_monitor else (), level.extent).Id)
-        doc.elements[made[-1]].workset = level.workset
-    return made
+    return made                 # on the active workset, as all that is new
 
 
 def _copy_from(source, keys, doc, transform, options):
@@ -359,7 +377,7 @@ def _copy_from(source, keys, doc, transform, options):
     return made
 
 
-Document.copies_monitor = False
+Document.copies_monitor = Document.keeps_worksets = False
 
 
 class CopyPasteOptions:
@@ -412,7 +430,8 @@ class Selection:
     def PickObject(self, kind, only, prompt):
         return self.PickObjects(kind, only, prompt)[0]
 
-    def PickPoint(self, prompt):
+    def PickPoint(self, snaps, prompt):
+        assert snaps == 63, "a click snaps"
         view = self.doc.ActiveView
         assert view.SketchPlane is not None, "No work plane set in current view."
         return self._answer(prompt)
@@ -476,7 +495,8 @@ def modules(doc, alerts):
         made = types.ModuleType(name)
         made.__dict__.update(more)
         return made
-    selection = module("Autodesk.Revit.UI.Selection", ISelectionFilter=object, ObjectType=plain("Element", "LinkedElement"))
+    selection = module("Autodesk.Revit.UI.Selection", ISelectionFilter=object, ObjectType=plain("Element", "LinkedElement"),
+                       ObjectSnapTypes=types.SimpleNamespace(Endpoints=1, Midpoints=2, Nearest=4, Intersections=8, Points=16, WorkPlaneGrid=32))
     posted = []
     ui = module("Autodesk.Revit.UI", Selection=selection, PostableCommand=plain("CopyMonitorSelectLink"), RevitCommandId=types.SimpleNamespace(LookupPostableCommandId=lambda which: which))
     uidoc = UIDocument(doc, types.SimpleNamespace(CanPostCommand=lambda which: doc.can_post, PostCommand=posted.append, posted=posted))

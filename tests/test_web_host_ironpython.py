@@ -1406,6 +1406,7 @@ class Schema(object):
 class Builder(object):
     def __init__(self, guid): self.guid = guid
     def __getattr__(self, name): return lambda *args: None
+    def GetField(self, name): return name
     def Finish(self):
         Schema.made = self
         return self
@@ -1453,10 +1454,10 @@ result = {"same": made["finish_name"] == name and again["finish_name"] == name, 
 LEVELS_WORK = r"""
 def level_work(names, plan):
     firm = {"finish_name": u"{floor} FFL", "slab_name": u"{floor} TOS"}
-    said = []
-    floors = [u"Level 2", u"02", u"ROOF", u"\u00c9tage 3", u"B1 (Mezz)", u"\u5730\u4e0b1\u5c42", u"\u0130stanbul", u"Stra\u00dfe", u"L2 F", u"e\u0301", u"", u"Muffin", u"2nd - Floor"]
+    said, say = [], lambda feet: u"{:.2f}".format(feet)
+    floors = [u"Level 2", u"-1", u"\u20132", u"02", u"ROOF", u"\u00c9tage 3", u"B1 (Mezz)", u"\u5730\u4e0b1\u5c42", u"\u0130stanbul", u"Stra\u00dfe", u"L2 F", u"e\u0301", u"", u"Muffin", u"2nd - Floor"]
     ends = [u"", u" FFL", u"_ffl", u" F.F.L.", u" (FF)", u" fin  flr", u" TOS", u"\u2013TOS", u" T.O.S.", u" t.o. slab", u" TO Structure", u" SSL", u"FFL", u" \u017f\u017fl", u" Fertigfu\u00dfboden", u" \u5b8c"]
-    for finish, slab in ((u"{floor} FFL", u"{floor} TOS"), (u"{floor} TOS", u"{floor} FFL"), (u"FFL-{floor}", u"TOS-{floor}"), (u"{floor}F", u"{floor}S"), (u"{floor} Fertigfu\u00dfboden", u"{floor} Rohbau"), (u"{floor} \u5b8c", u"{floor} (HOST WALLS & DOORS)")):
+    for finish, slab in ((u"{floor} FFL", u"{floor} TOS"), (u"{floor} TOS", u"{floor} FFL"), (u"FFL-{floor}", u"TOS-{floor}"), (u"{floor}F", u"{floor}S"), (u"{floor}1", u"9{floor}"), (u"{floor} Fertigfu\u00dfboden", u"{floor} Rohbau"), (u"{floor} \u5b8c", u"{floor} (HOST WALLS & DOORS)")):
         both = names.Names({"finish_name": finish, "slab_name": slab}, firm)
         for floor in floors:
             for end in ends + [finish.split(u"{floor}")[1], slab.split(u"{floor}")[1]]:
@@ -1465,11 +1466,13 @@ def level_work(names, plan):
         levels = [plan.Level(number, floor + end, number * 0.25, [7] if number % 3 else [], 1) for number, (floor, end) in enumerate([(floor, end) for floor in floors for end in ends[:9]])]
         linked = [plan.Linked(7, number, floor, number * 1.5) for number, floor in enumerate(floors)]
         for role in names.ROLES:
-            for floor in plan.floors(levels[::7] + linked, role, 0.25, levels, both, lambda feet: u"{:.2f}".format(feet)):
+            for floor in plan.floors(levels[::7] + linked, role, 0.25, levels, linked, both, say):
                 said.append(u"|".join([floor.name, floor.partner_name, u"{}".format(floor.makes_partner), floor.why] + floor.notes))
         for each in linked:
-            said.append(u"{}".format([level.id for level in plan.here_for(each, levels, linked, both)]))
-        said.append(u"{}".format([getattr(plan.linked_for(level, linked, both), "id", None) for level in levels]))
+            here, why = plan.here_for(each, levels, linked, both, say)
+            said.append(u"{}|{}".format(getattr(here, "id", None), why))
+        said.append(u"{}".format([getattr(plan.linked_for(level, linked), "id", None) for level in levels]))
+        said += [plan.pair(floor, 500.0, 0.25, levels[::3], both, say)["why"] for floor in floors]
     return said
 """
 LEVELS_SCRIPT = r"""import sys

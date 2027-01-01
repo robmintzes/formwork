@@ -27,7 +27,7 @@ class Work(object):
 def borrow(doc, ids):
     """{id: why it can't be changed now}. All of them are borrowed at once and before anything is changed: Revit would take a whole transaction back for one that somebody else has. Raises Refused when the central model
     doesn't answer."""
-    if not ids:
+    if doc.IsDetached or not ids:           # a detached project has no central model to ask, and nobody else in it
         return {}
     try:
         got = set(eid_int(key) for key in DB.WorksharingUtils.CheckoutElements(doc, List[DB.ElementId]([eid(key) for key in sorted(ids)])))
@@ -54,8 +54,8 @@ def _move(elements, number):
     kept = []
     for each in elements:
         parameter = each.get_Parameter(DB.BuiltInParameter.ELEM_PARTITION_PARAM)
-        _, why = refused(lambda: parameter.Set(number)) if parameter is not None and not parameter.IsReadOnly else (None, u"it is read-only")
-        if why:
+        is_there, why = refused(lambda: parameter.Set(number)) if parameter is not None and not parameter.IsReadOnly else (False, u"it is read-only")
+        if not is_there:                    # Revit can also say no without a word
             log(u"Own Grids & Levels: {} stays on its workset: {}", each.Name, why)
             kept.append(each.Name)
     return kept
@@ -73,6 +73,16 @@ def _set_filter(doc, work, number):
     return there.Id
 
 
+def _tried(work):
+    """(what ``work`` returns, None), or (None, why it was refused, in a sentence). Raises Unsure."""
+    try:
+        return refused(work)
+    except Unsure:
+        raise
+    except Refused as reason:
+        return None, u"{}".format(reason)
+
+
 def _hide(view, key):
     if not view.IsFilterApplied(key):
         view.AddFilter(key)
@@ -82,7 +92,7 @@ def _hide(view, key):
 
 def write(doc, name, work, warnings):
     """Do it all, in one step of Undo that is called ``name``: {"moved": how many grids and levels, "kept": [names of those that stay on another workset], "failed": [(the name of a view template, why)], "done": how
-    many view templates}. Raises Refused when nothing was changed."""
+    many view templates, "forgets": why the project won't remember the workset, or ""}. Raises Refused when nothing was changed."""
     there = dict((workset.Name, key) for key, workset in reader.worksets(doc).items())
     elements = to_move(doc, work.kinds, there.get(work.workset)) if work.moves else []
     found = reader.filter_named(doc, work.filter)
@@ -90,7 +100,7 @@ def write(doc, name, work, warnings):
     if found is not None and eid_int(found.Id) in held:
         raise Refused(u"The view filter {} can't be changed now. {}".format(work.filter, held[eid_int(found.Id)]))
     free = [each for each in elements if eid_int(each.Id) not in held]
-    done = {"moved": 0, "kept": [each.Name for each in elements if eid_int(each.Id) in held], "failed": [], "done": 0}
+    done = {"moved": 0, "kept": [each.Name for each in elements if eid_int(each.Id) in held], "failed": [], "done": 0, "forgets": u""}
     made = {}
 
     def first():
@@ -101,19 +111,15 @@ def write(doc, name, work, warnings):
 
     def all_of_it():
         in_transaction(doc, name, first, warnings)
-        if work.workset != standards.read(doc)["workset"]:
-            standards.write(doc, dict(standards.read(doc).values, workset=work.workset), warnings)
+        names = standards.read(doc)
+        if work.workset != names["workset"]:            # the view templates don't depend on it
+            done["forgets"] = names.trouble or _tried(lambda: standards.write(doc, dict(names.values, workset=work.workset), warnings))[1] or u""
         for key in work.templates:
             view = doc.GetElement(eid(key))
             if key in held:
                 done["failed"].append((view.Name, held[key]))
                 continue
-            try:
-                is_done, why = refused(lambda: in_transaction(doc, name, lambda: _hide(view, made["filter"]), warnings))
-            except Unsure:
-                raise
-            except Refused as reason:
-                is_done, why = False, u"{}".format(reason)
+            is_done, why = _tried(lambda: in_transaction(doc, name, lambda: _hide(view, made["filter"]), warnings))
             if is_done:
                 done["done"] += 1
             else:

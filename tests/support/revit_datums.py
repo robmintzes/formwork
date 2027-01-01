@@ -11,11 +11,13 @@ GRIDS, LEVELS, PARTITION, FILTERS = -2000220, -2000240, "ELEM_PARTITION_PARAM", 
 
 
 class Grid(Element):
-    """``in_group`` is one that Revit keeps on its workset."""
-    in_group = False
+    """``in_group`` is one that Revit keeps on its workset, and ``stays`` one for which it says no without a word."""
+    in_group = stays = False
 
     def get_Parameter(self, key):
         def put(number):
+            if self.stays:
+                return False
             if self.in_group or self.Document.worksets[number].held:
                 raise Refusal("The element is in a group.")
             self.Document.must_change(self)

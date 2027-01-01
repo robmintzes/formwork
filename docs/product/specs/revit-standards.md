@@ -42,7 +42,7 @@ STRUCT for the slab. An architect's linked model rarely follows our patterns.
 
 Rob, 2026-12-31, on typing it: "sure, we can use this as some sort of fallback solution. We can check to see if they have any sort of global parameter in the model/template, or perhaps if they would like to establish one."
 
-1. The project has a global parameter of that name, it is a length, and it is more than nothing: that is the distance. New pairs get a dimension with that label, so that they follow when it changes.
+1. The project has a global parameter of that name, it is a length, it is more than nothing, and it doesn't just report a dimension: that is the distance. New pairs get a dimension with that label, so that they follow when it changes.
 2. It has none, but other global parameters that are lengths: the window offers them. The one that is chosen is remembered in the project.
 3. It has none at all: the window offers to make one, with the name from the standards and the distance that is typed.
 4. Neither: the typed distance is used for this time. There is no dimension, and the window says that the levels aren't tied to each other.
@@ -51,8 +51,9 @@ A parameter that is there but isn't a length, or is zero, is said and never chan
 
 ## The project's record
 
-One text field in Extensible Storage, on an element of its own that Revit shows nowhere (`DataStorage`). Every toolbar made with Formwork uses the same schema, so two firms in one project see the same names. It only has what differs from the
-firm's. A record that can't be read, or is from a newer version, counts as none, and the window says so. Writing it is a step of its own in Undo. In a workshared project it can belong to somebody else for the moment: then the window says who.
+One text field in Extensible Storage, on an element of its own that Revit shows nowhere (`DataStorage`). It only has what differs from the firm's, and the rest
+follows when the firm changes it. Every toolbar made with Formwork uses the same schema, so what a project has said counts for two firms in it alike, and stays when the other one writes. What it hasn't said is each firm's own. A record that
+can't be read, or is from a newer version, counts as none, and the window says so. Nothing writes over it but somebody who saves names for the project on purpose. Writing it is a step of its own in Undo. In a workshared project it can belong to somebody else for the moment: then the window says who.
 
 ## The tools
 
@@ -71,7 +72,7 @@ project.
 
 ## What stays as it is in the source
 
-- Existing levels are never moved. Every elevation is read again after writing, and a floor whose level has moved is taken back.
+- Existing levels are never moved. The elevations of all levels in the project are read again after writing, and everything is taken back when one has moved.
 - One floor that can't be done costs the others nothing. It is all one step in Undo.
 - A level that monitors a linked one keeps doing so. New ones never do, and the window says it.
 - In a workshared project, what somebody else has is found out before anything is written.
@@ -94,5 +95,5 @@ Each is a pull request of its own, on top of the one before. All three write int
 ## To find out in Revit
 
 - Does the record survive synchronizing, a detached copy, and an upgrade to the next version? Does Transfer Project Standards leave it alone?
-- Is a labeled dimension enough for both levels to follow the global parameter?
+- Is a labeled dimension enough for both levels to follow the global parameter? And which of the two moves then? Both reviewers of the code asked that, and neither could tell. Until somebody has looked, the tools say: pin the one that has to stay.
 - Does a filter on the workset's name really match grids in a linked model by the name there? It was found in `design-technology` (2026-09-15), and not tried by this project.

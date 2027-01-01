@@ -17,14 +17,16 @@ Select finish levels. Each gets your firm's name and head for a finish level, an
   in Undo.
 - **The distance** between the two levels comes from a global parameter, such as Finish Floor Offset. The new levels are tied to it by a dimension in this view, so that they follow when it changes. A project without one can use another
   global parameter, have one made, or do with a distance that you type. Then the levels aren't tied to each other.
-- **A level that is there never moves.** The tool looks again at all heights when it is done, and takes everything back when one is another.
-- **Heads:** a level gets the head that has the firm's word in its name, such as AFF. When a project has none, or several, the level keeps the head that it has, and the window says so.
+- **When the global parameter changes later,** Revit decides which level of a floor moves. Pin the one that has to stay.
+- **A level that is there never moves.** The tool looks again at the heights of all levels in the project when it is done, and takes everything back when one is another.
+- **Heads:** a level gets the head that has the firm's word in its name, such as AFF. When a project has none, or several, or only one that measures from another point, the level keeps the head that it has, and the window says so.
 - **Linked models:** levels of a linked model can be picked, too. The new ones here don't monitor them. When you want that, use Revit's own Copy/Monitor first, and then this tool on the levels that it makes.
-- **Workshared projects:** the tool borrows the levels before it changes them. What somebody else is editing stays as it is, and the window says who has it.
+- **Workshared projects:** the tool borrows the levels before it changes them. What somebody else is editing stays as it is, and the window says who has it. A new level goes to the workset of the other one of its floor.
 - **Undo** takes all of it back in one step.
 - **The other level is there already?** Then it is used, and gets its name and head when they are other ones. When it isn't at the right height, it stays where it is, and none is made.
-- **What nothing is done for:** a level whose name says that it is a slab level, or doesn't say which floor it is, and one whose new name is taken. The list says why.
-- **A linked level** that one of this project's levels stands for isn't copied: the one here is used. That is so when it monitors the linked one, or has the same floor in its name and is at the same height.
+- **What nothing is done for:** a level whose name says that it is a slab level, or doesn't say which floor it is, and one whose floor has another level that says it is the finish level. The list says why.
+- **A linked level** that one of this project's levels stands for isn't copied: the one here is used. That is so when it is at the same height, and monitors that model or has the same floor in its name. When nobody can tell, or the one here
+  is at another height, nothing is done, and the list says so: select the one here instead.
 - **Plan views** that are called exactly like a level can get its new name, too. That is a second step in Undo.
 
 ## For developers
@@ -39,12 +41,13 @@ code and its window with Add Finish Levels and Level Pair.
 
 **Live check before production,** in a copy of a project with levels, a linked model and a global parameter for the distance:
 
+- **First of all,** change the global parameter afterwards: does the new level follow, and does the one from before stay where it is? With that one pinned, not pinned, and monitoring a linked one. Nobody has found out yet.
+- Does a new level monitor the linked model, when the one that it was copied from does? The tool says so when it does.
 - Three levels at once, of which one is paired already. Are the new ones as long as the ones that they belong to, in this view and in others, with their bubbles?
 - A level that monitors a linked one, and a linked one that nothing stands for. A link that is moved up, and one that is turned.
-- An architect's level head that this project doesn't have: is it gone again afterwards?
+- An architect's level head that this project doesn't have: is it gone again afterwards, and the family of its symbol, too?
 - Plan views that are called like a level, with and without the checkbox.
 - A project whose level heads have other names, and one without the global parameter: choose another one, have one made, and type a distance.
 - Names of the project's own: does somebody else see them after synchronizing? Do they survive a detached copy, and an upgrade to the next version of Revit?
-- A workshared project: a level that somebody else has, a workset that somebody is editing, and one that isn't there.
-- Change the global parameter afterwards: does the new level follow, and does the one from before stay where it is?
+- A workshared project: a level that somebody else has, a workset that somebody is editing, and one that isn't there. A detached copy of it.
 - Revit 2022 to 2027, and light and dark icons.

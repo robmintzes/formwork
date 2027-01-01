@@ -149,6 +149,26 @@ class RunTests(GridsCase):
         Grid(self.doc, "8").in_group = True
         self.window = self.script.OwnGridsWindow(self.doc)
         self.assertEqual(self.run_it(workset=OWN, move=True)["notes"], ["2 are still on another workset, so they are hidden, too: 8, 9."])
+        self.doc.stray.in_group, self.doc.stray.stays = False, True
+        self.window = self.script.OwnGridsWindow(self.doc)
+        self.assertEqual(self.run_it(workset=OWN, move=True)["notes"], ["2 are still on another workset, so they are hidden, too: 8, 9."])
+
+    def test_a_detached_project(self) -> None:
+        """It has worksets, and no central model to ask."""
+        self.doc.IsDetached, self.doc.answers = True, False
+        self.assertEqual(self.run_it(workset=OWN, make=True, move=True)["sentence"], "1 view template set, 8 grids and levels moved to the workset " + OWN + ".")
+
+    def test_when_the_project_cant_remember_the_workset(self) -> None:
+        self.script.standards.write(self.doc, dict(self.script.standards.FIRM, finish_name="{floor} FIN"), [])
+        record = self.doc.stored[0]
+        self.doc.held = {record.Id: "jdoe"}
+        done = self.run_it(workset="Shell")
+        self.assertEqual((done["sentence"], done["notes"]), ("1 view template set.", ["This project won't remember the workset Shell for other tools. jdoe is changing the names for this project. Ask them to synchronize, then try again."]))
+        self.doc.held, entity = {}, next(iter(record.entities.values()))
+        entity.values["text"] = "?"
+        self.window = self.script.OwnGridsWindow(self.doc)
+        self.assertRegex(self.run_it(workset="Shell")["notes"][0], "for other tools. This project has names of its own, but they can't be read")
+        self.assertEqual(entity.values["text"], "?")
 
     def test_a_template_that_leaves_filters_to_its_views(self) -> None:
         self.assertEqual(self.run_it("Working", "Finish Plan")["notes"], ["This view template doesn't say which filters a view has, so nothing changes in its views: Working."])

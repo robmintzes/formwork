@@ -148,6 +148,8 @@ class OwnGridsWindow(WebToolWindow):
         if done["kept"]:
             notes.append(u"{} on another workset, so {} hidden, too: {}.".format(
                 u"One is still" if len(done["kept"]) == 1 else u"{} are still".format(len(done["kept"])), u"it is" if len(done["kept"]) == 1 else u"they are", u", ".join(sorted(done["kept"])[:12])))
+        if done["forgets"]:
+            notes.append(u"This project won't remember the workset {} for other tools. {}".format(work.workset, done["forgets"]))
         left = [each["name"] for each in found["templates"] if each["id"] in work.templates and not each["controls"]]
         if left:
             notes.append(u"{} which filters a view has, so nothing changes in {} views: {}.".format(

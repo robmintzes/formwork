@@ -28,8 +28,15 @@ def fold(text):
     return u"".join(letter.lower()[:1] for letter in text)
 
 
-def _is_word(letter):
-    return letter.isalnum()
+def _run_on(one, next_one):
+    return one.isalpha() and next_one.isalpha() or one.isdigit() and next_one.isdigit()
+
+
+def _begin(text):
+    """A floor's name without what stands before it, but with its sign: " - -1" is "-1", and "- Level 2" is "Level 2"."""
+    rest = text.lstrip(SEPARATORS)
+    sign = text[:len(text) - len(rest)][-1:]
+    return sign + rest if sign in (u"-", u"\u2013") and rest[:1].isdigit() else rest
 
 
 class Names(object):
@@ -37,9 +44,9 @@ class Names(object):
 
     def __init__(self, values, firm):
         self._made = {FINISH: values["finish_name"], SLAB: values["slab_name"]}
-        found = set((role, each[role + "_name"]) for each in (values, firm) for role in ROLES)
-        # The one with the most of its own comes first: "{floor} Level" fits "2 Slab Level", too.
-        self._read = sorted([(role,) + tuple(text.split(FLOOR)) for role, text in found], key=lambda each: (-len(each[1]) - len(each[2]), each))
+        found = [(role, each[role + "_name"]) for each in (values, firm) for role in ROLES]
+        # The one with the most of its own comes first: "{floor} Level" fits "2 Slab Level", too. Of two that are as long, the project's.
+        self._read = sorted([(role,) + tuple(text.split(FLOOR)) for role, text in found], key=lambda each: -len(each[1]) - len(each[2]))
 
     def name_for(self, floor, role):
         """What a level is called."""
@@ -66,10 +73,14 @@ class Names(object):
         if not folded.startswith(before) or not folded.endswith(after) or end <= len(before):
             return u""
         floor = name[len(before):end]
-        # "{floor}F" stands for the 2F, and not for a ROOF: letters that touch can belong to the floor's own name.
-        if after and _is_word(after[0]) and floor[-1].isalpha() or before and _is_word(before[-1]) and floor[0].isalpha():
+        # "{floor}F" stands for the 2F, and not for a ROOF: letters that touch can belong to the floor's own name, and so can digits.
+        if after and _run_on(floor[-1], after[0]) or before and _run_on(before[-1], floor[0]):
             return u""
-        return floor.strip(SEPARATORS)
+        return (_begin(floor) if before else floor).rstrip(SEPARATORS if after else None).strip()
+
+    def reads_back(self, floor, role):
+        """Whether a level that gets its name here will be taken for what it is."""
+        return self.split(self.name_for(floor, role)) == (role, floor)
 
     def role_of(self, name):
         return self.split(name)[0]
@@ -78,5 +89,6 @@ class Names(object):
         return self.split(name)[1]
 
     def floor_typed(self, text):
-        """The name of a floor that somebody typed: they may have typed the name of one of its levels."""
-        return self.floor_of((text or u"").strip().strip(SEPARATORS)).strip(SEPARATORS)
+        """The name of a floor that somebody typed, or "": they may have typed the name of one of its levels."""
+        floor = _begin(self.floor_of(_begin((text or u"").strip()).rstrip(SEPARATORS))).rstrip(SEPARATORS)
+        return floor if any(letter.isalnum() for letter in floor) else u""

@@ -5,7 +5,8 @@ import clr
 
 from pyrevit import DB
 from System import Double
-from {{ package }}.compat import eid_int
+from {{ package }}.changes import refused
+from {{ package }}.compat import eid, eid_int
 from {{ package }}.log import log
 import {{ ns }}_levels_plan as plan
 
@@ -66,13 +67,23 @@ def is_upright(link):
     return abs(link.GetTotalTransform().BasisZ.Z - 1.0) < 1e-9
 
 
-def linked_levels(doc, only_upright=False):
+def linked_levels(doc):
     """[plan.Linked] of the linked models that are loaded."""
-    return [plan.Linked(eid_int(link.Id), eid_int(level.Id), level.Name, height_here(link, level)) for link, source in loaded_links(doc) if not only_upright or is_upright(link)
-            for level in DB.FilteredElementCollector(source).OfClass(DB.Level)]
+    return [plan.Linked(eid_int(link.Id), eid_int(level.Id), level.Name, height_here(link, level), is_upright(link)) for link, source in loaded_links(doc) for level in DB.FilteredElementCollector(source).OfClass(DB.Level)]
+
+
+def element_of(doc, level):
+    """Revit's own level for a plan.Level or plan.Linked."""
+    return (doc.GetElement(eid(level.link)).GetLinkDocument() if isinstance(level, plan.Linked) else doc).GetElement(eid(level.id))
 
 
 # -- level heads -----------------------------------------------------------------------------------------------
+
+def base_of_level(doc, level):
+    """From where the type of a plan.Level or plan.Linked measures."""
+    element = element_of(doc, level)
+    return base_of(element.Document.GetElement(element.GetTypeId()))
+
 
 def base_of(kind):
     """From where a level type measures, as Revit's number for it, or None."""
@@ -88,15 +99,15 @@ def heads_of(doc):
 # -- the distance ----------------------------------------------------------------------------------------------
 
 def parameters_of(doc):
-    """{name: (its id, feet)} of the global parameters that are lengths, and more than nothing."""
+    """{name: (its id, feet)} of the global parameters that are lengths, and more than nothing. Not of reporting ones: those follow a dimension, and don't say how long it is."""
     found = {}
     if not DB.GlobalParametersManager.AreGlobalParametersAllowed(doc):
         return found
     for key in DB.GlobalParametersManager.GetAllGlobalParameters(doc):
         parameter = doc.GetElement(key)
-        if parameter is not None and parameter.GetDefinition().GetDataType() == DB.SpecTypeId.Length:
-            feet = parameter.GetValue().Value
-            if 0 < feet <= plan.MOST:
+        if parameter is not None and parameter.GetDefinition().GetDataType() == DB.SpecTypeId.Length and not parameter.IsReporting:
+            feet = getattr(parameter.GetValue(), "Value", None)             # one that nobody has given a value yet has none
+            if feet is not None and 0 < feet <= plan.MOST:
                 found[parameter.Name] = eid_int(key), feet
     return found
 
@@ -110,19 +121,16 @@ def why_no_parameter(doc, name):
         return u""
     if doc.GetElement(key).GetDefinition().GetDataType() != DB.SpecTypeId.Length:
         return u"The global parameter {} is not a length.".format(name)
+    if doc.GetElement(key).IsReporting:
+        return u"The global parameter {} only reports a dimension, so it can't say the distance.".format(name)
     return u"The global parameter {} is not a distance that a floor can have.".format(name)
 
 
 # -- worksets --------------------------------------------------------------------------------------------------
 
 def workset_named(doc, name):
-    """(the id of a workset, who is editing it or ""), or (None, "") when there is none with that name."""
-    if not doc.IsWorkshared:
-        return None, u""
-    for workset in DB.FilteredWorksetCollector(doc).OfKind(DB.WorksetKind.UserWorkset):
-        if workset.Name == name:
-            return workset.Id, held_by(workset)
-    return None, u""
+    """A workset, or None when there is none with that name."""
+    return next((workset for workset in DB.FilteredWorksetCollector(doc).OfKind(DB.WorksetKind.UserWorkset) if workset.Name == name), None)
 
 
 def held_by(workset):
@@ -138,7 +146,7 @@ def plan_views(doc):
     for view in DB.FilteredElementCollector(doc).OfClass(DB.ViewPlan):
         if view.ViewType in kinds:
             level = view.GenLevel
-            scheme = view.AreaScheme if view.ViewType == DB.ViewType.AreaPlan else None
+            scheme = refused(lambda: view.AreaScheme)[0] if view.ViewType == DB.ViewType.AreaPlan else None
             is_free = not view.IsTemplate and view.GetPrimaryViewId() == DB.ElementId.InvalidElementId
             found.append((eid_int(view.Id), view.Name, "{}".format(view.ViewType), eid_int(level.Id) if level is not None else None, is_free, eid_int(scheme.Id) if scheme is not None else None))
     return found

@@ -12,6 +12,9 @@ class Schema:
     def Lookup(guid):
         return Schema.registered.get(guid)
 
+    def GetField(self, name):
+        return name if name in self.fields else None
+
 
 class SchemaBuilder:
     def __init__(self, guid):
@@ -50,7 +53,11 @@ class _Typed:
 class Entity:
     def __init__(self, schema=None):
         self.schema, self.values = schema, {}
-        self.Get, self.Set = _Typed(lambda name: self.values.get(name, "")), _Typed(self._set)
+        self.Get, self.Set = _Typed(self._get), _Typed(self._set)
+
+    def _get(self, name):
+        assert name in self.schema.fields, "Revit raises for a field that a schema doesn't have"
+        return self.values.get(name, "")
 
     def _set(self, name, value):
         assert name in self.schema.fields and isinstance(value, str)
@@ -80,6 +87,8 @@ class DataStorage:
 
 class Document:
     """``held`` is {id of an element: who has it}, and ``newer`` the ids that somebody has changed in the central model. ``refuses`` has Revit take a commit back."""
+
+    IsDetached = False
 
     def __init__(self, workshared=False):
         self.stored, self.IsWorkshared, self.held, self.newer, self.refuses, self.changing, self.steps = [], workshared, {}, set(), False, 0, []
@@ -146,7 +155,7 @@ class TransactionGroup(_Change):
 
 
 def _shared(doc):
-    assert doc.IsWorkshared, "Revit refuses to say who has what in a project that isn't workshared"
+    assert doc.IsWorkshared and not doc.IsDetached, "only a project with a central model knows who has what"
     return doc
 
 

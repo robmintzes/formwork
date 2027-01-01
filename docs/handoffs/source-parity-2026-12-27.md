@@ -98,7 +98,8 @@ Rob, 2026-12-30, on the 15 buttons that were left:
    symbol, it offers the labels that are there. In Revit, look first at Rockwell's symbol with a label that is new, at the time that reading the symbol takes, and at the number in the window against the one on the drawing. No other model has seen the fixes
    of the second round, of the code or of the page.
 12. **Level Pair, Add Finish Levels, Add Slab Levels** (R35, `robmintzes/level-tools`, on top of `robmintzes/revit-standards`): names, heads, global parameter and workset are the firm's now, set in the wizard, and a project can differ. In Revit,
-   look first at whether the hidden record with a project's names survives synchronizing, at the length of the copied levels, and at what the global parameter moves.
+   look first at which level of a floor moves when the global parameter changes: if it can be the older one even when it is pinned, the dimension between them has to go. Then at whether the hidden record with a project's names survives
+   synchronizing, and at the length of the copied levels.
 13. **Show Own Grids & Levels Only** (R36, `robmintzes/firm-grids`, on top of the level tools): in Revit, look first at whether a filter on a workset goes by its name in linked models. All of the tool stands on that.
 
 ## Incremental Edit Log
