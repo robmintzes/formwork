@@ -1457,6 +1457,10 @@ def level_work(names, plan):
     said, say = [], lambda feet: u"{:.2f}".format(feet)
     floors = [u"Level 2", u"-1", u"\u20132", u"02", u"ROOF", u"\u00c9tage 3", u"B1 (Mezz)", u"\u5730\u4e0b1\u5c42", u"\u0130stanbul", u"Stra\u00dfe", u"L2 F", u"e\u0301", u"", u"Muffin", u"2nd - Floor"]
     ends = [u"", u" FFL", u"_ffl", u" F.F.L.", u" (FF)", u" fin  flr", u" TOS", u"\u2013TOS", u" T.O.S.", u" t.o. slab", u" TO Structure", u" SSL", u"FFL", u" \u017f\u017fl", u" Fertigfu\u00dfboden", u" \u5b8c"]
+    for first in (u"FFL ", u"T.O.S. - ", u"ffl-", u"(SSL) ", u"Finished  Floor ", u"T.O. slab\u2013", u"fin. flr ", u"FFL - -"):
+        for floor in floors:
+            both = names.Names(firm, firm)
+            said += [u"{}|{}".format(*both.split(first + floor)), u"{}|{}".format(*both.split(first + floor + u" TOS")), both.floor_typed(first + floor)]
     for finish, slab in ((u"{floor} FFL", u"{floor} TOS"), (u"{floor} TOS", u"{floor} FFL"), (u"FFL-{floor}", u"TOS-{floor}"), (u"{floor}F", u"{floor}S"), (u"{floor}1", u"9{floor}"), (u"{floor} Fertigfu\u00dfboden", u"{floor} Rohbau"), (u"{floor} \u5b8c", u"{floor} (HOST WALLS & DOORS)")):
         both = names.Names({"finish_name": finish, "slab_name": slab}, firm)
         for floor in floors:
@@ -1469,7 +1473,7 @@ def level_work(names, plan):
             for floor in plan.floors(levels[::7] + linked, role, 0.25, levels, linked, both, say):
                 said.append(u"|".join([floor.name, floor.partner_name, u"{}".format(floor.makes_partner), floor.why] + floor.notes))
         for each in linked:
-            here, why = plan.here_for(each, levels, linked, both, say)
+            here, why = plan.here_for(each, names.SLAB, levels, linked, both, say)
             said.append(u"{}|{}".format(getattr(here, "id", None), why))
         said.append(u"{}".format([getattr(plan.linked_for(level, linked), "id", None) for level in levels]))
         said += [plan.pair(floor, 500.0, 0.25, levels[::3], both, say)["why"] for floor in floors]

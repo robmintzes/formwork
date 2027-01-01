@@ -35,8 +35,8 @@ All of them are optional.
 
 Rockwell's "TOS (HOST WALLS & DOORS)" is an answer that Rockwell gives, in its own file. It is nowhere in Formwork.
 
-**Which level is which.** A name is read by the firm's and the project's own patterns first, and then by what the trade writes in general: FFL, F.F.L., FF, FIN and FIN FLR for the finish; TOS, T.O.S., T.O. SLAB, T.O. STRUCTURE, SSL and
-STRUCT for the slab. An architect's linked model rarely follows our patterns.
+**Which level is which.** A name is read by the firm's and the project's own patterns first, and then by what the trade writes in general: FFL, F.F.L., FF, FIN, FIN FLR and FINISH FLOOR for the finish; TOS, T.O.S., T.O. SLAB, TOP OF SLAB,
+T.O. STRUCTURE, SSL and STRUCT for the slab, before the floor's name or after it. A name with words of both says nothing. An architect's linked model rarely follows our patterns.
 
 ## The distance
 
@@ -74,7 +74,7 @@ project.
 
 - Existing levels are never moved. The elevations of all levels in the project are read again after writing, and everything is taken back when one has moved.
 - One floor that can't be done costs the others nothing. It is all one step in Undo.
-- A level that monitors a linked one keeps doing so. New ones never do, and the window says it.
+- A level that monitors a linked one keeps doing so. New ones aren't meant to, and the window says it. Whether Revit gives a copy what its original monitors, nobody has found out yet: when it does, the tool says so, with what to press. It isn't a reason to take the levels back.
 - In a workshared project, what somebody else has is found out before anything is written.
 - Plan views that are named exactly like a level can be renamed with it, when asked to.
 
