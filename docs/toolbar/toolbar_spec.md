@@ -266,3 +266,9 @@ The opt-in `level-pair`, `add-finish-levels` and `add-slab-levels` surfaces regi
 in the generated firm's **Levels** panel. They require `web-host`, `ui-kit` and `pyrevit-sample`. Their source templates are `formwork_engine/templates/level_tools/`; the generated bundles are `LevelPair.pushbutton`,
 `AddFinishLevels.pushbutton` and `AddSlabLevels.pushbutton` in `extensions/<extension>.extension/<tab>.tab/Levels.panel`. They make and rename levels in a single undoable step, and never move one that is there. Names come from
 `revit_standards` in `firm.json`, or from the project; live Revit verification is required before production use.
+
+## Generated tool registration: Show Own Grids & Levels Only
+
+The opt-in `own-grids-levels` surface registers `own-grids-levels` (Show *short name* Grids & Levels Only, PushButton, levels, Medium risk, sandbox) in the generated firm's **Levels** panel. It requires `web-host`, `ui-kit` and
+`pyrevit-sample`. Its source templates are `formwork_engine/templates/own_grids/`; its generated bundle is `extensions/<extension>.extension/<tab>.tab/Levels.panel/OwnGridsLevels.pushbutton`. It makes or changes one view filter and has the
+chosen view templates hide with it. When asked to, it makes a workset and moves the project's grids and levels there. All of it is one undoable step; live Revit verification is required before production use.

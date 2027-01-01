@@ -99,6 +99,7 @@ Rob, 2026-12-30, on the 15 buttons that were left:
    of the second round, of the code or of the page.
 12. **Level Pair, Add Finish Levels, Add Slab Levels** (R35, `robmintzes/level-tools`, on top of `robmintzes/revit-standards`): names, heads, global parameter and workset are the firm's now, set in the wizard, and a project can differ. In Revit,
    look first at whether the hidden record with a project's names survives synchronizing, at the length of the copied levels, and at what the global parameter moves.
+13. **Show Own Grids & Levels Only** (R36, `robmintzes/firm-grids`, on top of the level tools): in Revit, look first at whether a filter on a workset goes by its name in linked models. All of the tool stands on that.
 
 ## Incremental Edit Log
 

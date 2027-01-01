@@ -84,8 +84,6 @@ def write(doc, name, work, warnings):
     """Do it all, in one step of Undo that is called ``name``: {"moved": how many grids and levels, "kept": [names of those that stay on another workset], "failed": [(the name of a view template, why)], "done": how
     many view templates}. Raises Refused when nothing was changed."""
     there = dict((workset.Name, key) for key, workset in reader.worksets(doc).items())
-    if not work.makes and work.workset not in there:
-        raise Refused(u"The workset {} isn't there anymore.".format(work.workset))
     elements = to_move(doc, work.kinds, there.get(work.workset)) if work.moves else []
     found = reader.filter_named(doc, work.filter)
     held = borrow(doc, set([eid_int(each.Id) for each in elements] + list(work.templates) + ([eid_int(found.Id)] if found is not None else [])))
@@ -107,9 +105,6 @@ def write(doc, name, work, warnings):
             standards.write(doc, dict(standards.read(doc).values, workset=work.workset), warnings)
         for key in work.templates:
             view = doc.GetElement(eid(key))
-            if view is None:
-                done["failed"].append((u"A view template", u"It isn't there anymore."))
-                continue
             if key in held:
                 done["failed"].append((view.Name, held[key]))
                 continue

@@ -49,7 +49,7 @@ def in_links(doc):
         if source is None or eid_int(link.GetTypeId()) in seen:
             continue
         seen.add(eid_int(link.GetTypeId()))
-        numbers = counts(source) if source.IsWorkshared else {}
+        numbers = counts(source)
         total = dict((kind, len(datums(source, kind))) for kind in (GRIDS, LEVELS))
         found.append(dict(total, link=source.Title, worksets=dict((workset.Name.strip().lower(), numbers.get(key, {GRIDS: 0, LEVELS: 0})) for key, workset in worksets(source).items()) if source.IsWorkshared else {}))
     return sorted(found, key=lambda each: each["link"].lower())

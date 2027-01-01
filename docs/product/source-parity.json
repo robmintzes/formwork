@@ -2313,6 +2313,81 @@
           ]
         }
       ]
+    },
+    {
+      "id": "R36",
+      "title": "Show Own Grids & Levels Only",
+      "commit": "59d4294a00abc9bcef94b193bee0c85322c6af7f",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton/LICENSE.material-symbols.txt",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: the icon is drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton/NOTICE.material-symbols.txt",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: the icon is drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/own_grids/doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton/RgdtShowGridsLevelsWindow.xaml",
+          "targets": [
+            "formwork_engine/templates/own_grids/tool.html.tmpl",
+            "formwork_engine/templates/own_grids/tool.css.tmpl",
+            "formwork_engine/templates/own_grids/tool.js.tmpl"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/own_grids.py",
+            "formwork_engine/templates/own_grids/spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton/cleanup_dialog.py",
+          "targets": [
+            "formwork_engine/templates/own_grids/script.py.tmpl",
+            "formwork_engine/templates/own_grids/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/own_grids.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/own_grids.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/own_grids/script.py.tmpl",
+            "formwork_engine/templates/own_grids/reader.py.tmpl",
+            "formwork_engine/templates/own_grids/writer.py.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }

@@ -49,6 +49,10 @@ class OpeningTests(GridsCase):
         self.assertEqual((data["workset"], data["standard"], data["own"], data["whose"], data["unloaded"]), ("Shared Levels and Grids", "Shared Levels and Grids", OWN, "BIMxBert", 1))
         self.assertEqual(data["links"], [{"link": "ARCH", "grids": 7, "levels": 3}, {"link": "MEP", "grids": 2, "levels": 1}], "a model that is linked twice counts once")
 
+    def test_a_workset_that_somebody_is_editing(self) -> None:
+        self.doc.worksets[2].held = "jdoe"
+        self.assertEqual([each["held"] for each in self.window.init_data()["worksets"]], ["jdoe", ""])
+
     def test_the_workset_to_begin_with(self) -> None:
         self.doc.worksets[2].Name = "Grids"
         self.assertEqual(self.window.init_data()["workset"], "")
@@ -171,6 +175,13 @@ class RunTests(GridsCase):
         self.assertIn("why", self.window.execute(choices))
         self.assertEqual((self.filters(), sorted(each.Name for each in self.doc.worksets.values()), self.doc.stray.workset, self.doc.stored, self.doc.steps), ([], ["Shared Levels and Grids", "Shell"], 1, [], []))
 
+    def test_a_workset_that_revit_refuses(self) -> None:
+        choices = self.choices(workset=OWN, make=True, move=True)
+        self.window.plan(choices)
+        with mock.patch.object(self.script.writer.DB.Workset, "Create", mock.Mock(side_effect=revit_datums.Refusal("The name is in use."))):
+            self.assertEqual(self.window.execute(choices), {"why": "Revit refused it: The name is in use."})
+        self.assertEqual((self.filters(), self.doc.steps), ([], []))
+
     def test_a_template_that_revit_refuses(self) -> None:
         with mock.patch.object(self.script.writer, "_hide", lambda view, key, real=self.script.writer._hide: real(view, key) if view.Name != "Elevation" else view.AddFilter(key) or view.AddFilter(key)):
             done = self.run_it("Elevation", "Finish Plan")
@@ -189,6 +200,9 @@ class RunTests(GridsCase):
             change()
             self.assertIn("plan", self.window.execute(self.choices(move=True)))
         self.assertIn("plan", self.window.execute(self.choices()), "nor other choices")
+        self.assertIn("plan", self.window.execute(self.choices("Elevation")), "also when they make no difference to what is shown")
+        self.assertEqual(self.window.plan({**self.choices(), "templates": [self.doc.plan.Id.Value, 5, None]})["problem"], "Choose at least one view template.", "only view templates count")
+        self.window.plan(self.choices())
         self.assertIn("done", self.window.execute(self.choices()))
         for call in (self.window.plan, self.window.execute, self.window.init_data):
             with self.assertRaisesRegex(ValueError, "done already"):

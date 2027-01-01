@@ -93,7 +93,8 @@ class OwnGridsWindow(WebToolWindow):
         called = (choices.get("filter") or u"").strip() or filter_name(grids, levels)
         if standards.problem("workset", called):
             return None, u"The name of the view filter can't be used. {}".format(standards.problem("workset", called))
-        templates = [key for key in choices.get("templates") or [] if isinstance(key, int)]
+        known = set(each["id"] for each in reader.templates(self.doc, None))
+        templates = [key for key in choices.get("templates") or [] if key in known]
         work = writer.Work(kinds, name if makes else there[name.lower()]["name"], makes, choices.get("move") is True, called, templates)
         return work, u"" if templates else u"Choose at least one view template."
 
