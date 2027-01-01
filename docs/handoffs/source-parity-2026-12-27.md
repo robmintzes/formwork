@@ -43,13 +43,14 @@ Rob, 2026-12-30, on the 15 buttons that were left:
 
 ## Open
 
-1. **Live runs, ready to do, on throwaway models.** `D:/Live Check/BIMxBert` holds the PR #36 version, and Rob's pyRevit
+1. **Live runs, ready to do, on throwaway models.** `D:/Live Check/BIMxBert` holds `main` at `a80005b` (2027-01-01, both waves, 31 tools), and Rob's pyRevit
    loads that folder (settings backed up beside the original as
    `pyRevit_config.ini.bak-2026-12-27-before-bimxbert-live-check`). In Revit 2024 to 2027: Web Tool
    Demo first, then Array Along Path, Copy Filters, InPlace to Loadable, Renumber Along Path,
    Spline to Arcs, Segment Slicer, Grid Bubbles, Bulk Crop Adjust, Copy Scope Boxes, Material Legend, Type Mark Sync, Materials
    Batch, Auto Tag, Legend Labels, the two 3D tools, Replace Element, Tag Doctor, BIM Help, Pattern Studio and Reload. Each tool's list is at the end of its guide (`docs/toolbar/tools/` there). Nothing generated here has run
-   in Revit yet. The second wave isn't in that folder: render it again first. GPT's late reviews of the last four tools (2026-12-28) said yes to throwaway models and no to real projects; their
+   in Revit yet. Of the second wave, two questions come first, because a tool stands on each: which level of a floor moves when the global parameter changes (12 below), and whether a filter on a workset goes
+   by its name in linked models (13 below). GPT's late reviews of the last four tools (2026-12-28) said yes to throwaway models and no to real projects; their
    findings are fixed, and no other model has seen those fixes.
 2. **Undo in a workshared project** is to be measured there, too. Once, on a Revit 2022 cloud model, a commit that borrowed an
    element cleared the undo history. Every tool but Type Mark Sync says that one Undo takes everything back. Rob, 2026-12-28:
