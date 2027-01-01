@@ -1,7 +1,7 @@
 # Source parity and tool ports
 
 Merged to `main` on Rob's word: PRs #11, #12, #14 to #29 and #31 to #34 on 2026-12-29, and #35 and #36 on 2026-12-30, with merge commits, so the commit ids in the records stay
-valid. That was the first wave, 21 buttons. PR #40 (a name that Revit 2022 lacks) followed on 2026-12-31, and the second wave on 2027-01-01: #44, #45, #47 to #50, and #37 last. Nothing that Rob has cleared is left to port.
+valid. That was the first wave, 21 buttons. PR #40 (a name that Revit 2022 lacks) followed on 2026-12-30, and the second wave on 2027-01-01: #44, #45, #47 to #50, and #37 last. Nothing that Rob has cleared is left to port.
 
 ## Goal
 
