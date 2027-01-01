@@ -8,7 +8,7 @@ from unittest import mock
 
 from formwork_engine.adapters.own_grids import for_firm
 from tests.support import own_grids, revit_datums
-from tests.support.revit_datums import Filter, Grid, Workset, hidden
+from tests.support.revit_datums import Chain, Filter, Grid, Level, Selection, Template, Workset, hidden
 from tests.test_tool_ports import profile
 
 OWN = "BIMxBert Levels and Grids"
@@ -57,7 +57,28 @@ class OpeningTests(GridsCase):
         self.doc.worksets[2].Name = "Grids"
         self.assertEqual(self.window.init_data()["workset"], "")
         self.doc.worksets[3] = Workset(3, OWN.upper())
-        self.assertEqual(self.window.init_data()["workset"], OWN.upper(), "one of our own comes first")
+        self.assertEqual(self.window.init_data()["workset"], OWN.upper(), "one of our own comes before the firm's usual one")
+        self.doc.worksets[2].Name = "Shared Levels and Grids"
+        self.assertEqual(self.window.init_data()["workset"], OWN.upper(), "also when that one is there")
+        self.doc.worksets[2].Name = "SHARED levels and grids"
+        self.script.standards.write(self.doc, dict(self.script.standards.FIRM, workset="shell"), [])
+        self.assertEqual(self.window.init_data()["workset"], "Shell", "and what this project has said before both")
+        next(iter(self.doc.stored[0].entities.values())).values["text"] = "?"
+        del self.doc.worksets[3]
+        self.assertEqual(self.window.init_data()["workset"], "SHARED levels and grids")
+        self.assertRegex(self.window.init_data()["trouble"], "can't be read")
+
+    def test_links_are_looked_at_once(self) -> None:
+        """A model can be linked here and come along with another one, and one of its two places can be closed."""
+        revit_datums.Link(self.doc, self.doc.mep.source)
+        revit_datums.Link(self.doc, None, self.doc.arch.kind)
+        data = self.script.OwnGridsWindow(self.doc).init_data()
+        self.assertEqual(([each["link"] for each in data["links"]], data["unloaded"]), (["ARCH", "MEP"], 1))
+
+    def test_a_grid_of_several_segments_is_one(self) -> None:
+        for each in Chain(self.doc, "C", 3).segments:
+            each.workset = 2
+        self.assertEqual(self.window.init_data()["worksets"][0]["grids"], 6)
 
     def test_where_it_cant_be_used(self) -> None:
         self.script.main()
@@ -82,29 +103,80 @@ class PlanTests(GridsCase):
         found = self.plan(levels=False, move=True)
         self.assertEqual((found["ours"], found["moves"], found["same"]), ({"grids": 6, "levels": 0}, {"grids": 1, "levels": 0}, [{"link": "ARCH", "grids": 7, "levels": 0}]))
         found = self.plan(workset=OWN, make=True)
-        self.assertEqual((found["ours"], found["same"]), ({"grids": 0, "levels": 0}, []), "nothing is on a new workset yet")
+        self.assertEqual((found["ours"], found["same"], found["ready"]), ({"grids": 0, "levels": 0}, [], False), "nothing is on a new workset yet")
         found = self.plan(workset=OWN, make=True, move=True)
         self.assertEqual((found["ours"], found["moves"]), ({"grids": 6, "levels": 2}, {"grids": 6, "levels": 2}))
 
     def test_what_is_in_the_way(self) -> None:
+        self.doc.changing += 1
+        Filter.Create(self.doc, "Walls", [revit_datums.ElementId(-2000011), revit_datums.ElementId(revit_datums.GRIDS)], None)
+        self.doc.changing -= 1
+        Selection(self.doc, "Picked")
         for more, why in (({"grids": False, "levels": False}, "Choose grids, levels or both."), ({"workset": ""}, "Choose the workset that has our grids and levels."), ({"workset": " ", "make": True}, "Name the new workset."),
                           ({"workset": "shell", "make": True}, "There is a workset Shell already. Choose it instead."), ({"workset": "A:B", "make": True}, "Revit doesn't allow this in a name: :"), ({"workset": "Gone"}, "The workset Gone isn't there anymore."),
-                          ({"filter": "a|b"}, "The name of the view filter can't be used. Revit doesn't allow this in a name: |"), ({"templates": []}, "Choose at least one view template.")):
+                          ({"filter": "a|b"}, "The name of the view filter can't be used. Revit doesn't allow this in a name: |"), ({"templates": []}, "Choose at least one view template."),
+                          ({"workset": OWN, "make": True}, "None of our grids and levels are on the workset " + OWN + ", so all would be hidden. Move them there, or choose another one."),
+                          ({"workset": "Shell"}, "None of our levels are on the workset Shell, so all would be hidden. Move them there, or choose another one."),
+                          ({"filter": "Walls"}, "There is a view filter Walls already, and it is for other things, too. Type another name under More."),
+                          ({"filter": "picked"}, "Something else is called picked already, such as a saved selection. Type another name under More.")):
             found = self.plan(**more)
             self.assertEqual((found["problem"], found["ready"]), (why, False))
             self.assertIn("plan", self.window.execute(self.choices(**more)))
+        self.doc.worksets[2].IsOpen = False
+        self.assertEqual(self.plan()["problem"], "The workset Shared Levels and Grids is closed, so nobody sees what is on it. Open it first.")
+
+    def test_a_grid_in_a_group(self) -> None:
+        self.doc.stray.in_group = True
+        self.assertEqual(self.plan(move=True)["problem"], "Revit keeps 9 on another workset, for example because of a group, and would hide it then. Take it out of the group first, or choose that workset.")
+        Grid(self.doc, "8").in_group = True
+        self.assertRegex(self.plan(move=True)["problem"], "^Revit keeps 8, 9 on another workset, .* would hide them then. Take them")
+        self.assertEqual(self.plan()["problem"], "", "without moving, it is where it was")
+
+    def test_what_the_project_remembers(self) -> None:
+        for more, remembers in (({}, False), ({"move": True}, False), ({"workset": OWN, "make": True, "move": True}, True), ({"workset": "Shell", "levels": False}, False), ({"workset": "Shell", "move": True}, True)):
+            self.assertEqual(self.plan(**more)["remembers"], remembers, more)
 
     def test_view_templates(self) -> None:
         found = self.plan()
-        self.assertEqual([(each["name"], each["kind"], each["has"], each["controls"]) for each in found["templates"]],
-                         [("Ceiling Plan", "CeilingPlan", False, True), ("Elevation", "Elevation", False, True), ("Finish Plan", "FloorPlan", False, True), ("Working", "FloorPlan", False, False)], "one of a schedule takes no filters")
+        self.assertEqual([(each["name"], each["kind"], each["views"], each["has"], each["controls"]) for each in found["templates"]],
+                         [("Ceiling Plan", "CeilingPlan", 0, False, True), ("Elevation", "Elevation", 0, False, True), ("Finish Plan", "FloorPlan", 2, False, True), ("Working", "FloorPlan", 0, False, False)], "one of a schedule takes no filters")
+        self.doc.templates["Elevation"].knows = False
+        self.assertFalse(self.plan()["templates"][1]["controls"], "one of a kind that has no such parameter")
+
+    def test_another_filter_that_hides_ours(self) -> None:
+        self.doc.changing += 1
+        other = Filter.Create(self.doc, "Datums of MEP", [revit_datums.ElementId(revit_datums.GRIDS)], 1)
+        self.doc.changing -= 1
+        for name in ("Finish Plan", "Elevation", "Working"):
+            self.doc.templates[name].filters = {other.Id: name == "Working"}
+        self.doc.templates["Elevation"].off = {other.Id}
+        self.assertEqual([each["also"] for each in self.plan()["templates"]], ["", "", "Datums of MEP", ""], "it shows what it finds in one, and is switched off in another")
+        self.assertEqual([each["also"] for each in self.plan(workset="Shell", levels=False)["templates"]], [""] * 4, "ours are others then")
+        self.assertEqual([each["also"] for each in self.plan(grids=False)["templates"]], [""] * 4, "it doesn't find levels")
+        other.rule = None
+        self.assertEqual(self.plan()["templates"][2]["also"], "Datums of MEP", "one without rules finds all")
+        self.assertEqual(self.plan(workset=OWN, make=True, move=True)["templates"][2]["also"], "", "none is on a new workset yet")
+        other.rule, other.only = 1, {"1", "2"}
+        self.assertEqual(self.plan()["templates"][2]["also"], "", "two of five can be meant to be hidden")
+        other.only = None
+        self.assertEqual(self.plan(filter="Datums of MEP")["templates"][2]["also"], "", "it is the one that is going to be changed")
+        Grid(self.doc, "C").workset = 2
+        self.doc.elements[other.Id].rule = 1
+        self.assertEqual(self.plan()["templates"][2]["also"], "Datums of MEP")
 
     def test_a_filter_that_is_there(self) -> None:
-        self.assertEqual(self.plan()["filter"], {"name": FILTER, "there": False, "users": 0})
+        self.assertEqual(self.plan()["filter"], {"name": FILTER, "there": False, "also": [], "drops": []})
         self.run_it("Finish Plan", "Ceiling Plan")
         self.window = self.script.OwnGridsWindow(self.doc)
+        self.doc.plan.filters = {self.filters()[0].Id: False}
+        Template(self.doc, "Dependent", template=False, primary=self.doc.plan).filters = self.doc.plan.filters
+        Template(self.doc, "Free", template=False, of=self.doc.templates["Working"]).filters = self.doc.plan.filters
         found = self.plan()
-        self.assertEqual((found["filter"], [each["name"] for each in found["templates"] if each["has"]]), ({"name": FILTER, "there": True, "users": 2}, ["Ceiling Plan", "Finish Plan"]))
+        self.assertEqual((found["filter"], [each["name"] for each in found["templates"] if each["has"]]), ({"name": FILTER, "there": True, "also": ["Ceiling Plan", "Free", "Level 1"], "drops": []}, ["Ceiling Plan", "Finish Plan"]),
+                         "those that have it from their template or from another view aren't counted again")
+        self.assertEqual(self.plan(levels=False, filter=FILTER)["filter"]["drops"], ["levels"])
+        self.doc.templates["Finish Plan"].off = {self.filters()[0].Id}
+        self.assertEqual([each["name"] for each in self.plan()["templates"] if each["has"]], ["Ceiling Plan"], "one that is switched off hides nothing")
         self.assertEqual([self.plan(**more)["filter"]["name"] for more in ({"levels": False}, {"grids": False}, {"filter": " Mine "})], ["BIMxBert - Hide Other Grids", "BIMxBert - Hide Other Levels", "Mine"])
 
 
@@ -130,7 +202,8 @@ class RunTests(GridsCase):
         self.run_it()
         first = self.filters()[0].Id
         self.window = self.script.OwnGridsWindow(self.doc)
-        self.run_it("Ceiling Plan", workset="Shell", levels=False, filter=FILTER.upper())
+        self.assertEqual(self.run_it("Ceiling Plan", workset="Shell", levels=False, filter=FILTER.upper())["notes"], [], "the project doesn't have to remember a workset for one filter")
+        self.assertEqual(self.doc.stored, [])
         self.assertEqual(([each.Id for each in self.filters()], self.filters()[0].rule, self.filters()[0].kinds), ([first], 1, [revit_datums.GRIDS]))
         self.assertEqual(self.hides(), self.hides("Ceiling Plan"))
 
@@ -142,17 +215,70 @@ class RunTests(GridsCase):
         self.assertFalse(self.window.plan(self.choices())["templates"][2]["has"])
         self.run_it()
         self.assertEqual(list(template.filters.values()), [False])
+        template.off = {self.filters()[0].Id}
+        self.window = self.script.OwnGridsWindow(self.doc)
+        self.assertNotIn("MEP: 1", self.hides())
+        self.run_it()
+        self.assertIn("MEP: 1", self.hides(), "also one that was switched off")
 
-    def test_a_grid_that_revit_keeps_where_it_is(self) -> None:
-        self.doc.stray.in_group = True
-        done = self.run_it(workset=OWN, make=True, move=True)
-        self.assertEqual((done["sentence"], done["notes"]), ("1 view template set, 7 grids and levels moved to the workset " + OWN + ".", ["One is still on another workset, so it is hidden, too: 9."]))
-        Grid(self.doc, "8").in_group = True
+    def refused(self, **more) -> str:
+        """What the window says when nothing was changed."""
+        before = ([each.Id for each in self.filters()], sorted(each.Name for each in self.doc.worksets.values()), {name: dict(each.filters) for name, each in self.doc.templates.items()}, list(self.doc.stored), list(self.doc.steps))
+        worksets = {key: each.workset for key, each in self.doc.elements.items()}
+        choices = self.choices(**more)
+        self.window.plan(choices)
+        answer = self.window.execute(choices)
+        self.assertEqual(list(answer), ["why"], answer)
+        self.assertEqual(before, ([each.Id for each in self.filters()], sorted(each.Name for each in self.doc.worksets.values()), {name: dict(each.filters) for name, each in self.doc.templates.items()}, self.doc.stored, self.doc.steps))
+        self.assertEqual(worksets, {key: each.workset for key, each in self.doc.elements.items()})
+        return answer["why"]
+
+    def test_all_move_or_none(self) -> None:
+        """One that stays behind would be hidden in all the drawings."""
+        self.doc.stray.stays = True
+        self.assertEqual(self.refused(workset=OWN, make=True, move=True), "Revit keeps these on another workset, and they would be hidden then, so nothing was changed: 9.")
+        self.doc.stray.stays = False
+        self.doc.held = {self.doc.stray.Id: "asmith"}
+        self.assertEqual(self.refused(move=True), "Nothing was changed. These can't be moved now, and would be hidden then. 9: asmith is editing it.")
+        self.doc.held, self.doc.worksets[2].held = {}, "jdoe"
+        self.assertRegex(self.refused(move=True), "^Revit keeps these on another workset")
+        self.assertRegex(" ".join(self.script.logged), "9 stays on its workset: The workset is not editable.")
+
+    def test_a_grid_of_several_segments(self) -> None:
+        for says_it in (False, True):
+            chain = Chain(self.doc, "C{:d}".format(says_it), 3, says_it)
+            self.window = self.script.OwnGridsWindow(self.doc)
+            self.assertEqual(self.window.plan(self.choices(move=True))["moves"]["grids"], 1 + (not says_it))
+            self.assertRegex(self.run_it(move=True)["sentence"], "set, {}".format(("1" if says_it else "2") + " grid"))
+            self.assertEqual({each.workset for each in chain.segments}, {2})
+
+    def test_an_older_filter_that_would_hide_what_is_moved(self) -> None:
+        """Both kinds first, and then only the grids, on a workset of our own: the filter of before finds them there."""
+        self.run_it("Elevation", "Finish Plan")
         self.window = self.script.OwnGridsWindow(self.doc)
-        self.assertEqual(self.run_it(workset=OWN, move=True)["notes"], ["2 are still on another workset, so they are hidden, too: 8, 9."])
-        self.doc.stray.in_group, self.doc.stray.stays = False, True
+        why = self.refused(workset=OWN, make=True, move=True, levels=False)
+        self.assertEqual(why, "The view filter " + FILTER + " would hide our own grids or levels after the move, in Elevation, Finish Plan. So nothing was changed. Take it off there, or type its name under More: then it is changed, too.")
+        self.assertEqual(self.run_it(workset=OWN, make=True, move=True)["sentence"], "1 view template set, 8 grids and levels moved to the workset " + OWN + ".")
+        self.assertFalse([each for each in self.hides("Elevation") if ":" not in each], "ours are all there")
+
+    def test_an_older_filter_that_hides_them_already(self) -> None:
+        self.doc.changing += 1
+        other = Filter.Create(self.doc, "Neither", [revit_datums.ElementId(revit_datums.GRIDS)], 7)
+        self.doc.changing -= 1
+        self.doc.templates["Elevation"].filters = {other.Id: False}
+        self.doc.templates["Ceiling Plan"].filters = {Selection(self.doc, "Picked").Id: False}
+        self.assertEqual(self.run_it(move=True)["sentence"], "1 view template set, 1 grid or level moved to the workset Shared Levels and Grids.", "what it found before is nothing new")
+
+    def test_an_older_filter_that_is_switched_off(self) -> None:
+        self.run_it("Elevation")
+        self.doc.templates["Elevation"].off = {self.filters()[0].Id}
         self.window = self.script.OwnGridsWindow(self.doc)
-        self.assertEqual(self.run_it(workset=OWN, move=True)["notes"], ["2 are still on another workset, so they are hidden, too: 8, 9."])
+        self.assertEqual(self.run_it(workset=OWN, make=True, move=True, levels=False)["failed"], [], "it hides nothing now")
+
+    def test_a_project_without_levels(self) -> None:
+        for key in [key for key, each in self.doc.elements.items() if isinstance(each, Level)]:
+            del self.doc.elements[key]
+        self.assertTrue(self.window.plan(self.choices())["ready"])
 
     def test_a_detached_project(self) -> None:
         """It has worksets, and no central model to ask."""
@@ -163,21 +289,22 @@ class RunTests(GridsCase):
         self.script.standards.write(self.doc, dict(self.script.standards.FIRM, finish_name="{floor} FIN"), [])
         record = self.doc.stored[0]
         self.doc.held = {record.Id: "jdoe"}
-        done = self.run_it(workset="Shell")
-        self.assertEqual((done["sentence"], done["notes"]), ("1 view template set.", ["This project won't remember the workset Shell for other tools. jdoe is changing the names for this project. Ask them to synchronize, then try again."]))
+        done = self.run_it(workset="Shell", move=True)
+        self.assertEqual((done["sentence"], done["notes"]), ("1 view template set, 7 grids and levels moved to the workset Shell.", ["This project won't remember the workset Shell for other tools. jdoe is changing the names for this project. Ask them to synchronize, then try again."]))
         self.doc.held, entity = {}, next(iter(record.entities.values()))
         entity.values["text"] = "?"
         self.window = self.script.OwnGridsWindow(self.doc)
-        self.assertRegex(self.run_it(workset="Shell")["notes"][0], "for other tools. This project has names of its own, but they can't be read")
+        Grid(self.doc, "8").workset = 2
+        self.assertRegex(self.run_it(workset="Shell", move=True)["notes"][0], "for other tools. This project has names of its own, but they can't be read")
         self.assertEqual(entity.values["text"], "?")
 
     def test_a_template_that_leaves_filters_to_its_views(self) -> None:
         self.assertEqual(self.run_it("Working", "Finish Plan")["notes"], ["This view template doesn't say which filters a view has, so nothing changes in its views: Working."])
 
     def test_what_somebody_else_has(self) -> None:
-        self.doc.held = {self.doc.templates["Elevation"].Id: "jdoe", self.doc.stray.Id: "asmith"}
-        done = self.run_it("Elevation", "Finish Plan", move=True)
-        self.assertEqual((done["sentence"], done["failed"], done["notes"]), ("1 view template set.", [{"name": "Elevation", "why": "jdoe is editing it."}], ["One is still on another workset, so it is hidden, too: 9."]))
+        self.doc.held = {self.doc.templates["Elevation"].Id: "jdoe"}
+        done = self.run_it("Elevation", "Finish Plan")
+        self.assertEqual((done["sentence"], done["failed"], done["notes"]), ("1 view template set.", [{"name": "Elevation", "why": "jdoe is editing it."}], []))
         self.window = self.script.OwnGridsWindow(self.doc)
         choices = self.choices("Elevation")
         self.window.plan(choices)
@@ -188,6 +315,23 @@ class RunTests(GridsCase):
         self.assertRegex(self.window.execute(choices)["why"], "Reload Latest first")
         self.doc.answers = False
         self.assertRegex(self.window.execute(choices)["why"], "^The central model doesn't answer")
+
+    def test_a_template_that_has_it_already_isnt_borrowed(self) -> None:
+        """It changes with the filter, whoever has the view template."""
+        self.run_it()
+        self.window = self.script.OwnGridsWindow(self.doc)
+        self.doc.held = {self.doc.templates["Finish Plan"].Id: "bob"}
+        done = self.run_it("Finish Plan", "Ceiling Plan", workset="Shell", levels=False, filter=FILTER)
+        self.assertEqual((done["sentence"], done["failed"], self.hides()), ("2 view templates set.", [], self.hides("Ceiling Plan")))
+
+    def test_nothing_is_borrowed_for_nothing(self) -> None:
+        asked, real = [], self.script.writer.borrow
+        self.doc.held = {self.doc.templates["Elevation"].Id: "jdoe"}
+        choices = self.choices("Elevation", move=True)
+        self.window.plan(choices)
+        with mock.patch.object(self.script.writer, "borrow", lambda doc, ids: asked.append(ids) or real(doc, ids)):
+            self.assertIn("why", self.window.execute(choices))
+        self.assertEqual(asked, [{self.doc.templates["Elevation"].Id.Value}], "the grids aren't, when no view template can be set")
 
     def test_nothing_is_left_when_no_template_can_be_set(self) -> None:
         self.doc.held = {self.doc.templates["Elevation"].Id: "jdoe"}
@@ -207,6 +351,9 @@ class RunTests(GridsCase):
         with mock.patch.object(self.script.writer, "_hide", lambda view, key, real=self.script.writer._hide: real(view, key) if view.Name != "Elevation" else view.AddFilter(key) or view.AddFilter(key)):
             done = self.run_it("Elevation", "Finish Plan")
         self.assertEqual((done["failed"], self.doc.templates["Elevation"].filters), ([{"name": "Elevation", "why": "The filter is already applied."}], {}))
+        self.window = self.script.OwnGridsWindow(self.doc)
+        with mock.patch.object(self.script.writer, "_hide", mock.Mock(side_effect=self.script.Refused("No."))):
+            self.assertEqual(self.refused(templates=[self.doc.templates["Elevation"].Id.Value]), "No view template could be changed, so nothing was. Elevation: No.")
 
     def test_when_revit_doesnt_say_that_all_is_taken_back(self) -> None:
         choices = self.choices("Elevation", "Finish Plan")
@@ -221,6 +368,10 @@ class RunTests(GridsCase):
             change()
             self.assertIn("plan", self.window.execute(self.choices(move=True)))
         self.assertIn("plan", self.window.execute(self.choices()), "nor other choices")
+        self.window.plan(self.choices(workset="Shell", move=True))
+        self.script.standards.write(self.doc, dict(self.script.standards.FIRM, workset="Shell"), [])
+        self.assertIn("plan", self.window.execute(self.choices(workset="Shell", move=True)), "the project would have remembered it before")
+        self.window.plan(self.choices())
         self.assertIn("plan", self.window.execute(self.choices("Elevation")), "also when they make no difference to what is shown")
         self.assertEqual(self.window.plan({**self.choices(), "templates": [self.doc.plan.Id.Value, 5, None]})["problem"], "Choose at least one view template.", "only view templates count")
         self.window.plan(self.choices())

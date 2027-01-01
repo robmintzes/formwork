@@ -132,17 +132,13 @@
   }
   // Whether the last answer was worked out for choices that Python could work with.
   function workable() { return !!S.plan && S.plan.counted; }
-  function noneWords() {
-    var list = kinds();
-    if (!workable() || !list.length || list.some(function (kind) { return S.plan.ours[kind] > 0; })) return "";
-    var words = "None of our " + list.join(" or ") + " would show.";
-    return movable() && !S.move ? words + " Move them to this workset, or choose another one." : words;
-  }
+  // The views and view templates that have the filter already and aren't chosen here.
   function thereWords() {
     var filter = S.plan && S.plan.filter;
-    if (!filter || !filter.there || !filter.users) return "";
-    return "There is a view filter of this name already. It is changed in the " +
-      (filter.users === 1 ? "1 view or view template that has it." : filter.users + " views and view templates that have it.");
+    if (!filter || !filter.also.length) return "";
+    var names = filter.also, shown = names.length > 4 ? names.slice(0, 3).concat([(names.length - 3) + " more"]) : names;
+    return "There is a view filter of this name already. It changes in " + listed(shown) + ", too." +
+      (filter.drops.length ? " It won't hide other " + filter.drops.join(" and ") + " there anymore." : "");
   }
   // What pressing the button does, in a sentence.
   function doesWords() {
@@ -190,9 +186,9 @@
     text($("move-words"), "Move all " + word() + " of this project to it");
     var total = numbers.grids + numbers.levels;
     text($("move-note"), move ? amounts(numbers, ", ") + (total === 1 ? " is on another workset." : " are on other worksets.") : "");
-    var none = noneWords();
-    text($("none-words"), none);
-    show($("none-shown"), !!none);
+    show($("remembers"), !!S.plan && S.plan.remembers);
+    text($("trouble"), S.data.trouble);
+    show($("trouble"), !!S.data.trouble);
     var unloaded = S.data.unloaded;
     text($("unloaded"), !unloaded ? "" : unloaded === 1 ? "1 linked model isn't loaded, so nobody can look into it." :
       unloaded + " linked models aren't loaded, so nobody can look into them.");
@@ -222,8 +218,8 @@
       var words = make("span", "og-template__words", "", label);
       make("span", "og-template__name", each.name, words);
       var kind = KINDS[each.kind] || "";
-      if (kind) make("span", "og-template__kind", kind, words);
-      var note = !each.controls ? LEFT : each.has ? HAS : "";
+      if (kind || each.views) make("span", "og-template__kind", [kind, each.views ? one(each.views, "view") : ""].filter(Boolean).join(", "), words);
+      var note = !each.controls ? LEFT : each.also ? "Its view filter " + each.also + " hides ours, too" : each.has ? HAS : "";
       if (note) make("span", "og-template__note", note, words);
       row.setAttribute("data-find", (each.name + " " + kind).toLowerCase());
       box.addEventListener("change", function () {
@@ -300,10 +296,10 @@
 
   /* What a screen reader hears of an answer: only what is different from what it heard last. */
   function tell(first) {
-    var now = { clash: clashWords(), none: noneWords(), there: thereWords(), problem: S.plan.problem };
+    var now = { clash: clashWords(), there: thereWords(), problem: S.plan.problem };
     var parts = first ? ["Ready."] : [];
     if (first && !S.make && !chosen()) parts.push("Choose the workset that has our grids and levels.");
-    ["clash", "none", "there", "problem"].forEach(function (key) {
+    ["clash", "there", "problem"].forEach(function (key) {
       if (now[key] && now[key] !== S.said[key] && !(first && key === "problem")) parts.push(sentence(now[key]));
     });
     S.said = now;

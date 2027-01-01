@@ -154,7 +154,6 @@ const locked = el => el.getAttribute("aria-disabled") === "true";
 const shown = id => !$(id).hidden;
 const words = id => shown(id) ? $(id).textContent : "";
 const clash = () => shown("clash") ? $("clash-words").textContent : "";
-const none = () => shown("none-shown") ? $("none-words").textContent : "";
 const news = () => shown("news") ? $("news").textContent : "";
 const menu = () => $("workset").children.map(o => o.textContent);
 const rows = () => $("templates").children.filter(row => !row.hidden).map(row => row.querySelector("input"));
@@ -319,7 +318,7 @@ assert.ok(shown("move-row")); assert.equal($("move-words").textContent, "Move al
 assert.equal($("move-note").textContent, "1 grid is on another workset.");
 assert.ok(!$("move").checked);
 assert.equal(words("unloaded"), "1 linked model isn't loaded, so nobody can look into it.");
-assert.equal(none(), ""); assert.equal(words("filter-there"), "");
+assert.equal(words("filter-there"), ""); assert.ok(!shown("remembers") && !shown("trouble"));
 assert.equal(line(), NO_TEMPLATES); assert.equal(label(), "Set view templates"); assert.ok(locked(run()));
 assert.equal(run().getAttribute("aria-describedby"), "line");
 assert.deepEqual(spoken, ["Ready. " + CLASH]);
@@ -332,7 +331,7 @@ assert.equal(said(CLASH), 1, "what was heard isn't said again");
 await open();
 assert.equal($("workset").value, "");
 assert.equal(words("choose-hint"), CHOOSE);
-assert.ok(!shown("move-row")); assert.equal(clash(), ""); assert.equal(none(), "");
+assert.ok(!shown("move-row")); assert.equal(clash(), "");
 assert.equal(line(), CHOOSE); assert.ok(locked(run()));
 assert.equal(spoken[spoken.length - 1], "Ready. " + CHOOSE);
 choose("w:Grids"); await serve();
@@ -420,7 +419,6 @@ assert.equal(asked().workset, "Shell");
 await serve();
 assert.equal(line(), "There is a workset Shell already. Choose it instead."); assert.ok(locked(run()));
 assert.equal(said("There is a workset Shell already"), 1);
-assert.equal(none(), "", "no such warning about choices that Python couldn't work with");
 // A workset that is chosen from the menu doesn't take the moving with it.
 choose("w:Shell");
 assert.ok(!$("move").checked); assert.equal(asked().move, false);
@@ -453,17 +451,14 @@ assert.equal(line(), "Hides other levels in 3 view templates.");
         self.run_page(r'''
 await open();
 choose("new"); await serve();
-assert.equal(none(), "");
+assert.equal(line(), NO_TEMPLATES); assert.ok(shown("remembers"));
 tap($("move")); await serve();
-assert.equal(none(), "None of our grids or levels would show. Move them to this workset, or choose another one.");
-assert.equal(said("None of our grids or levels would show"), 1);
+assert.equal(line(), "None of our grids and levels are on the workset " + OWN + ", so all would be hidden. Move them there, or choose another one.");
+assert.equal(said("None of our grids and levels are on"), 1); assert.ok(locked(run()));
 choose("w:Shell"); await serve();
-assert.equal(none(), "", "its one grid would");
-tap($("grids")); await serve();
-assert.equal(none(), "None of our levels would show. Move them to this workset, or choose another one.");
-// A name for the view filter that Revit refuses says nothing of what is ours.
-type("filter", "a|b"); await wait(150); await serve();
-assert.equal(none(), "");
+assert.equal(line(), "None of our levels are on the workset Shell, so all would be hidden. Move them there, or choose another one.");
+tap($("levels")); await serve();
+assert.equal(line(), NO_TEMPLATES, "its one grid would show"); assert.ok(!shown("remembers"));
 ''')
 
 
@@ -473,7 +468,7 @@ class TemplateTests(NodeCase):
         self.run_page(r'''
 await open();
 assert.deepEqual(names(), ["Ceiling Plan", "Elevation", "Finish Plan", "Working"]);
-assert.deepEqual(names().map(kindOf), ["Ceiling plan", "Elevation", "Floor plan", "Floor plan"]);
+assert.deepEqual(names().map(kindOf), ["Ceiling plan", "Elevation", "Floor plan, 2 views", "Floor plan"]);
 assert.deepEqual(names().map(note), ["Hides them already", "", "Hides them already", "Leaves filters to its views, so nothing would change"]);
 assert.ok(!shown("no-templates")); assert.ok(shown("template-tools"));
 ''', query="there")
@@ -572,13 +567,13 @@ tap($("more")); assert.ok(!shown("more-panel"));
     def test_one_that_other_views_have_is_said_when_more_is_folded(self):
         self.run_page(r'''
 await open();
-const THERE = "There is a view filter of this name already. It is changed in the 2 views and view templates that have it.";
+const THERE = "There is a view filter of this name already. It changes in Ceiling Plan and Finish Plan, too.";
 assert.ok(!shown("more-panel")); assert.equal(words("filter-there"), THERE); assert.equal(said(THERE), 1);
 await control("one_user_of_the_filter");
 tap($("more")); type("filter", "Mine"); await wait(150); await serve();
 assert.equal(words("filter-there"), "", "there is none of that name");
 type("filter", ""); await wait(150); await serve();
-assert.equal(words("filter-there"), "There is a view filter of this name already. It is changed in the 1 view or view template that has it.");
+assert.equal(words("filter-there"), "There is a view filter of this name already. It changes in Finish Plan, too.");
 await control("no_user_of_the_filter");
 tap(box("Finish Plan")); await serve();
 assert.equal(words("filter-there"), "", "nothing else is changed by one that nothing has");

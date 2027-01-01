@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """Own Grids & Levels: the workset, the filter, and the view templates that hide with it.
 
-All of it is one step in Undo. Each view template has a transaction of its own, so that one that somebody else is editing costs the others nothing.
+All of it is one step in Undo. Each view template has a transaction of its own, so that one that somebody else is editing costs the others nothing. Grids and levels move all or not at all: one that stays behind
+would be hidden.
 """
 from __future__ import absolute_import, division, print_function
 
@@ -17,11 +18,11 @@ __author__ = {{ author_literal }}
 
 
 class Work(object):
-    """What to do: ``kinds`` [reader.GRIDS, reader.LEVELS], ``workset`` the name of the one that is ours, ``makes`` whether it is still to be made, ``moves`` whether all of our grids and levels go there, ``filter`` the
-    name of the view filter, and ``templates`` [ids] that get it."""
+    """What to do: ``kinds`` [reader.GRIDS, reader.LEVELS], ``workset`` the name of the one that is ours, ``makes`` whether it is still to be made, ``moves`` whether all of our grids and levels go there, ``remembers``
+    whether the project is to know it as the one for grids and levels, ``filter`` the name of the view filter, and ``templates`` [ids] that get it."""
 
-    def __init__(self, kinds, workset, makes, moves, filter, templates):
-        self.kinds, self.workset, self.makes, self.moves, self.filter, self.templates = kinds, workset, makes, moves, filter, templates
+    def __init__(self, kinds, workset, makes, moves, remembers, filter, templates):
+        self.kinds, self.workset, self.makes, self.moves, self.remembers, self.filter, self.templates = kinds, workset, makes, moves, remembers, filter, templates
 
 
 def borrow(doc, ids):
@@ -49,22 +50,32 @@ def to_move(doc, kinds, number):
     return [each for kind in kinds for each in reader.datums(doc, kind) if each.WorksetId.IntegerValue != number]
 
 
-def _move(elements, number):
-    """Put elements on a workset: [their names] of those that Revit keeps where they are, such as a grid in a group."""
-    kept = []
+def _move(doc, elements, number, others):
+    """Put elements on a workset, all of them, and see that no other view filter hides them there. ``others`` is {the id of one: (what it found before, [names of the views that hide with it])}."""
     for each in elements:
-        parameter = each.get_Parameter(DB.BuiltInParameter.ELEM_PARTITION_PARAM)
-        is_there, why = refused(lambda: parameter.Set(number)) if parameter is not None and not parameter.IsReadOnly else (False, u"it is read-only")
-        if not is_there:                    # Revit can also say no without a word
+        _, why = refused(lambda: reader.partition(doc, each).Set(number))
+        if why:
             log(u"Own Grids & Levels: {} stays on its workset: {}", each.Name, why)
-            kept.append(each.Name)
-    return kept
+    doc.Regenerate()
+    left = [each.Name for each in elements if each.WorksetId.IntegerValue != number]
+    if left:
+        raise Refused(u"Revit keeps these on another workset, and they would be hidden then, so nothing was changed: {}.".format(_some(left)))
+    for key, (before, views) in others.items():
+        if reader.found_by(doc, key, elements) - before:
+            raise Refused(u"The view filter {} would hide our own grids or levels after the move, in {}. So nothing was changed. Take it off there, or type its name under More: then it is changed, too.".format(
+                doc.GetElement(eid(key)).Name, _some(views)))
+
+
+def _some(names):
+    """A few names, and how many more."""
+    names = sorted(set(names))
+    return u", ".join(names[:5]) + (u" and {} more".format(len(names) - 5) if len(names) > 5 else u"")
 
 
 def _set_filter(doc, work, number):
     """Make the filter, or make the one with that name say this."""
     kinds = List[DB.ElementId]([DB.ElementId(reader.CATEGORIES[kind]) for kind in work.kinds])
-    rule = DB.ElementParameterFilter(DB.ParameterFilterRuleFactory.CreateNotEqualsRule(DB.ElementId(DB.BuiltInParameter.ELEM_PARTITION_PARAM), number))
+    rule = DB.ElementParameterFilter(DB.ParameterFilterRuleFactory.CreateNotEqualsRule(DB.ElementId(reader.PARTITION), number))
     there = reader.filter_named(doc, work.filter)
     if there is None:
         return DB.ParameterFilterElement.Create(doc, work.filter, kinds, rule).Id
@@ -86,47 +97,56 @@ def _tried(work):
 def _hide(view, key):
     if not view.IsFilterApplied(key):
         view.AddFilter(key)
+    view.SetIsFilterEnabled(key, True)          # it can be there and switched off
     view.SetFilterVisibility(key, False)
     return True
 
 
 def write(doc, name, work, warnings):
-    """Do it all, in one step of Undo that is called ``name``: {"moved": how many grids and levels, "kept": [names of those that stay on another workset], "failed": [(the name of a view template, why)], "done": how
-    many view templates, "forgets": why the project won't remember the workset, or ""}. Raises Refused when nothing was changed."""
+    """Do it all, in one step of Undo that is called ``name``: {"moved": how many grids and levels, "failed": [(the name of a view template, why)], "done": how many view templates, "forgets": why the project won't
+    remember the workset, or ""}. Raises Refused when nothing was changed."""
     there = dict((workset.Name, key) for key, workset in reader.worksets(doc).items())
-    elements = to_move(doc, work.kinds, there.get(work.workset)) if work.moves else []
     found = reader.filter_named(doc, work.filter)
-    held = borrow(doc, set([eid_int(each.Id) for each in elements] + list(work.templates) + ([eid_int(found.Id)] if found is not None else [])))
+    views = [doc.GetElement(eid(key)) for key in work.templates]
+    wanted = [view for view in views if found is None or not reader.hides(view, found.Id)]              # the others have it, and change with it
+    # First what everything else is for. What is borrowed stays borrowed, also when nothing comes of it.
+    held = borrow(doc, set([eid_int(view.Id) for view in wanted] + ([eid_int(found.Id)] if found is not None else [])))
     if found is not None and eid_int(found.Id) in held:
         raise Refused(u"The view filter {} can't be changed now. {}".format(work.filter, held[eid_int(found.Id)]))
-    free = [each for each in elements if eid_int(each.Id) not in held]
-    done = {"moved": 0, "kept": [each.Name for each in elements if eid_int(each.Id) in held], "failed": [], "done": 0, "forgets": u""}
-    made = {}
+    failed = [(view.Name, held[eid_int(view.Id)]) for view in wanted if eid_int(view.Id) in held]
+    if len(failed) == len(views):
+        raise Refused(_none_of(failed))
+    elements = to_move(doc, work.kinds, there.get(work.workset)) if work.moves else []
+    stuck = borrow(doc, set(eid_int(each.Id) for each in elements))
+    if stuck:
+        raise Refused(u" ".join([u"Nothing was changed. These can't be moved now, and would be hidden then."] + [
+            u"{}: {}".format(each.Name, stuck[eid_int(each.Id)]) for each in elements if eid_int(each.Id) in stuck][:5]))
+    others = dict((key, (reader.found_by(doc, key, elements), names)) for key, names in reader.hiding(doc).items() if found is None or key != eid_int(found.Id)) if elements else {}
+    done, made = {"moved": reader.number_of(doc, elements), "failed": failed, "done": 0, "forgets": u""}, {}
 
     def first():
         number = DB.Workset.Create(doc, work.workset).Id.IntegerValue if work.makes else there[work.workset]
-        kept = _move(free, number)
-        done["moved"], done["kept"] = len(free) - len(kept), done["kept"] + kept
+        _move(doc, elements, number, others)
         made["filter"] = _set_filter(doc, work, number)
 
     def all_of_it():
         in_transaction(doc, name, first, warnings)
-        names = standards.read(doc)
-        if work.workset != names["workset"]:            # the view templates don't depend on it
+        for view in wanted:
+            if eid_int(view.Id) not in held:
+                _, why = _tried(lambda: in_transaction(doc, name, lambda: _hide(view, made["filter"]), warnings))
+                if why:
+                    failed.append((view.Name, why))
+        done["done"] = len(views) - len(failed)
+        if not done["done"]:
+            raise Refused(_none_of(failed))
+        if work.remembers:                  # the view templates don't depend on it
+            names = standards.read(doc)
             done["forgets"] = names.trouble or _tried(lambda: standards.write(doc, dict(names.values, workset=work.workset), warnings))[1] or u""
-        for key in work.templates:
-            view = doc.GetElement(eid(key))
-            if key in held:
-                done["failed"].append((view.Name, held[key]))
-                continue
-            is_done, why = _tried(lambda: in_transaction(doc, name, lambda: _hide(view, made["filter"]), warnings))
-            if is_done:
-                done["done"] += 1
-            else:
-                done["failed"].append((view.Name, why))
-        if work.templates and not done["done"]:
-            raise Refused(u" ".join([u"No view template could be changed, so nothing was."] + sorted(set(u"{}: {}".format(*each) for each in done["failed"]))[:3]))
     _, why = refused(lambda: in_one_step(doc, name, all_of_it))
     if why:
         raise Refused(u"Revit refused it: {}".format(why))
     return done
+
+
+def _none_of(failed):
+    return u" ".join([u"No view template could be changed, so nothing was."] + sorted(set(u"{}: {}".format(*each) for each in failed))[:3])

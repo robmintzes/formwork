@@ -171,7 +171,7 @@ class RevitLinkInstance(Element):
 
 class Workset:
     def __init__(self, number, name):
-        self.Id, self.Name, self.held = WorksetId(number), name, ""
+        self.Id, self.Name, self.held, self.IsOpen = WorksetId(number), name, "", True
 
     IsEditable = property(lambda self: not self.held)
     Owner = property(lambda self: self.held)
@@ -380,6 +380,7 @@ def _copy_from(source, keys, doc, transform, options):
 
 
 Document.copies_monitor = Document.keeps_worksets = False
+Document.PathName = ""
 
 
 class CopyPasteOptions:

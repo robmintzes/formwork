@@ -11,21 +11,56 @@ GRIDS, LEVELS, PARTITION, FILTERS = -2000220, -2000240, "ELEM_PARTITION_PARAM", 
 
 
 class Grid(Element):
-    """``in_group`` is one that Revit keeps on its workset, and ``stays`` one for which it says no without a word."""
+    """``in_group`` is one that Revit doesn't let on another workset, and ``stays`` one for which it says no without a word. ``chain`` is the grid that it is a segment of."""
     in_group = stays = False
+    chain = None
+    Category = types.SimpleNamespace(Id=ElementId(GRIDS))
 
     def get_Parameter(self, key):
         def put(number):
             if self.stays:
                 return False
-            if self.in_group or self.Document.worksets[number].held:
-                raise Refusal("The element is in a group.")
+            if self.Document.worksets[number].held:
+                raise Refusal("The workset is not editable.")
             self.Document.must_change(self)
-            self.workset = number
-        return Parameter(lambda: self.workset, put)
+            for each in self.chain.segments if self.chain is not None else [self]:
+                each.workset = number
+        return Parameter(lambda: self.workset, None if self.in_group or self.chain is not None and self.chain.says_it else put)
+
+
+class Chain(Element):
+    """A grid of several segments. ``says_it`` is whether only the whole can be put on another workset: nobody here knows whether it is like that in Revit."""
+
+    def __init__(self, doc, name, count, says_it=False):
+        Element.__init__(self, doc, name)
+        self.segments, self.says_it = [Grid(doc, "{}.{}".format(name, number)) for number in range(count)], says_it
+        for each in self.segments:
+            each.chain = self
+
+    def get_Parameter(self, key):
+        def put(number):
+            for each in self.segments:
+                each.workset = number
+        return Parameter(lambda: self.segments[0].workset, put)
+
+
+Level.Category = types.SimpleNamespace(Id=ElementId(LEVELS))
+
+
+class Selection(Element):
+    """A saved selection, which a view can have as a filter, too."""
 
 
 class Filter(Element):
+    """``rule`` is the number of the workset whose elements it doesn't find, or None when it finds all. ``only`` are the names that it finds, when it isn't about worksets."""
+    only = None
+
+    def GetCategories(self):
+        return [ElementId(each) for each in self.kinds]
+
+    def GetElementFilter(self):
+        return types.SimpleNamespace(PassesFilter=lambda doc, key: doc.GetElement(key).Name in self.only if self.only else doc.GetElement(key).workset != self.rule) if self.rule is not None else None
+
     @staticmethod
     def Create(doc, name, kinds, rule):
         doc.must_change()
@@ -43,11 +78,35 @@ class Filter(Element):
 
 
 class Template(View):
-    """A view, or a view template. ``filters`` is {id of a filter: whether it shows what it finds}."""
+    """A view, or a view template. ``filters`` is {id of a filter: whether it shows what it finds}, ``off`` the ids of those that are switched off, and ``of`` the template that a view has."""
 
-    def __init__(self, doc, name, kind="FloorPlan", template=True, controls=True, takes=True):
-        View.__init__(self, doc, name, kind, template=template)
-        self.filters, self.controls, self.takes = {}, controls, takes
+    def __init__(self, doc, name, kind="FloorPlan", template=True, controls=True, takes=True, of=None, primary=None):
+        View.__init__(self, doc, name, kind, template=template, primary=primary)
+        self._filters, self._off, self.controls, self.takes, self.of, self.knows = {}, frozenset(), controls, takes, of, True
+
+    def _source(self):
+        return self.of if self.of is not None and self.of.controls else self
+
+    filters = property(lambda self: self._source()._filters, lambda self, value: setattr(self._source(), "_filters", value))
+    off = property(lambda self: self._source()._off, lambda self, value: setattr(self._source(), "_off", value))
+
+    @property
+    def ViewTemplateId(self):
+        return self.of.Id if self.of is not None else ElementId.InvalidElementId
+
+    def GetFilters(self):
+        return list(self.filters)
+
+    def GetIsFilterEnabled(self, key):
+        return key not in self.off
+
+    def SetIsFilterEnabled(self, key, on):
+        self.Document.must_change(self)
+        assert key in self.filters, "Revit refuses it for a filter that the view doesn't have"
+        self.off = self.off - {key} if on else self.off | {key}
+
+    def GetTemplateParameterIds(self):
+        return [ElementId(-1005151)] + [ElementId(FILTERS)] * self.knows
 
     def AreGraphicsOverridesAllowed(self):
         return self.takes
@@ -90,6 +149,8 @@ def hidden(doc, view) -> list[str]:
     """What the filters of a view hide, here and in the linked models, by what was found in Revit: the workset's NAME counts there. "ARCH: A" is the grid A of the linked model ARCH."""
     found = []
     for key, shows in view.filters.items():
+        if key in view.off:
+            continue
         rule = doc.GetElement(key)
         ours = doc.worksets[rule.rule].Name
         for source, title in [(doc, "")] + [(link.source, link.source.Title + ": ") for link in doc.elements.values() if isinstance(link, RevitLinkInstance) and link.source is not None]:
@@ -115,6 +176,8 @@ def modules(doc, alerts):
         return document.worksets[number]
     db.__dict__.update(
         View=Template, Workset=types.SimpleNamespace(Create=create_workset), ParameterFilterElement=Filter, BuiltInCategory=types.SimpleNamespace(OST_Grids=GRIDS, OST_Levels=LEVELS),
+        Grid=Grid, MultiSegmentGrid=types.SimpleNamespace(GetMultiSegementGridId=lambda grid: grid.chain.Id if grid.chain is not None else ElementId.InvalidElementId),
+        FilterElement=types.SimpleNamespace(IsNameUnique=lambda document, name: not any(isinstance(each, (Filter, Selection)) and each.Name.lower() == name.lower() for each in document.elements.values())),
         BuiltInParameter=types.SimpleNamespace(ELEM_PARTITION_PARAM=PARTITION, VIS_GRAPHICS_FILTERS=FILTERS), ElementParameterFilter=lambda rule: rule,
         ParameterFilterRuleFactory=types.SimpleNamespace(CreateNotEqualsRule=lambda parameter, number: {True: number}[parameter.Value == PARTITION and isinstance(number, int)]),
         FilteredElementCollector=lambda document: types.SimpleNamespace(OfClass=collector(document).OfClass, OfCategory=lambda key: _category(document, key)))
@@ -139,6 +202,8 @@ def tower():
     doc.templates = {name: Template(doc, name, kind, **more) for name, kind, more in (
         ("Finish Plan", "FloorPlan", {}), ("Ceiling Plan", "CeilingPlan", {}), ("Elevation", "Elevation", {}), ("Working", "FloorPlan", {"controls": False}), ("Door Schedule", "Schedule", {"takes": False}))}
     doc.plan = Template(doc, "Level 1", "FloorPlan", template=False)
+    for name in ("Level 1 Finishes", "Level 2 Finishes"):
+        Template(doc, name, "FloorPlan", template=False, of=doc.templates["Finish Plan"])
     doc.ActiveView = doc.plan
     return doc
 

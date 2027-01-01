@@ -1289,8 +1289,10 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Kept:** grids, levels or both; a workset that is there or a new one, and moving the project's grids and levels to it; a filter that is made or changed; view templates that are chosen from a list.
 - **Changed, for other firms:** the firm's short name is on the button, in the new workset and in the filter. Rockwell's are "RG-Levels and Grids" and "03-COO_Hide Non-RG Levels & Grids". The workset that it begins with is the one from
   `revit_standards` or the project's own, and the project remembers a new one, so that the level tools put levels there.
-- **Changed:** the window looks into the linked models and says which have a workset of the same name. Revit goes by that name, so their grids would still show (found in design-technology, 2026-09-15). The source doesn't say it.
-- **Changed:** the window says when a filter of that name is there, and how many views have it, and which view templates leave filters to their views. Those changed nothing without a word in the source.
+- **Changed:** the window looks into the linked models and says which have a workset of the same name. Revit goes by that name, so their grids would still show. The source doesn't say it. An investigation in design-technology
+  (2026-09-15) found it for rules on text; this filter has a number, as the source's does, so it is the first thing to look at in Revit.
+- **Changed:** the window says when a filter of that name is there, and which views have it, and which view templates leave filters to their views. Those changed nothing without a word in the source.
+- **Changed:** grids and levels move all or not at all, and not when an older view filter would hide them on their new workset. In the source, what couldn't move stayed behind, and was hidden.
 - **Not taken:** two filters at once, one for grids and one for levels. Run the tool twice: each has a name of its own.
 - **Changed:** each view template is a transaction of its own, and all of it is one step in Undo. What somebody else is editing is found out before.
 - **Verification:** `tests/test_own_grids.py` on a stand-in for Revit; `tests/test_own_grids_page.py`; its Python compiled on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
