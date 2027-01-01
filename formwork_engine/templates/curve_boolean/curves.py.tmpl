@@ -1,0 +1,226 @@
+# -*- coding: utf-8 -*-
+"""Curve Boolean: curves from Revit and back, and what the project has to fill regions with. Nothing here writes."""
+from __future__ import absolute_import, division, print_function
+import clr
+import math
+
+from pyrevit import DB
+from System import Double
+from {{ package }}.changes import Refused, refused
+from {{ package }}.compat import built_in, eid_int
+from {{ package }}.line_elements import kind_of
+from {{ package }}.log import log
+from {{ package }}.words import natural
+import {{ ns }}_boolean_plan as plans
+from {{ ns }}_boolean_regions import NoRegions, Segment, TAU, arc_sweep, closed, ellipse_angle
+
+__author__ = {{ author_literal }}
+
+ON_PLANE, SAME_WAY = 1e-6, 1e-8             # feet, and how far two unit vectors may be apart
+PLAIN = (DB.CurveElementType.ModelCurve, DB.CurveElementType.DetailCurve, DB.CurveElementType.SymbolicCurve, DB.CurveElementType.ReferenceLine)
+VIEWS = tuple(getattr(DB.ViewType, name) for name in ("FloorPlan", "CeilingPlan", "EngineeringPlan", "AreaPlan", "Elevation", "Section", "Detail", "DraftingView", "Legend"))
+SPLINE = u"Splines can't be used. Spline to Arcs turns one into arcs."
+
+
+# -- what can be picked --------------------------------------------------------------------------------------
+
+def is_curve(element):
+    """A line that somebody drew, and not one of a sketch, a room or an area."""
+    if not isinstance(element, DB.CurveElement) or kind_of(element) is None or element.CurveElementType not in PLAIN:
+        return False
+    return built_in(element.Category) != DB.BuiltInCategory.OST_SketchLines
+
+
+def why_not_here(view):
+    """Why nothing can be made in a view, or ""."""
+    if view is None or view.IsTemplate or view.ViewType not in VIEWS:
+        return u"Open a plan, a section, an elevation, a drafting view or a legend first."
+    return u""
+
+
+# -- the plane ---------------------------------------------------------------------------------------------------
+
+class Frame(object):
+    """The plane of the curves, as the view shows it: x to the right and y up, from a point on the first curve."""
+
+    def __init__(self, view, origin):
+        self.origin, self.x, self.y = origin, view.RightDirection, view.UpDirection
+        self.normal = self.x.CrossProduct(self.y)
+
+    def way(self, vector):
+        return vector.DotProduct(self.x), vector.DotProduct(self.y)
+
+    def flat(self, point):
+        """Where a point is on the plane. Raises NoRegions when it isn't on it."""
+        if abs((point - self.origin).DotProduct(self.normal)) > ON_PLANE:
+            raise NoRegions(u"The curves have to be on one plane that this view looks straight at. Select those that are, or open another view.")
+        return self.way(point - self.origin)
+
+    def lift(self, point):
+        return self.origin + self.lift_way(point)
+
+    def lift_way(self, way):
+        return self.x * way[0] + self.y * way[1]
+
+
+def read(curve, frame, source=0):
+    """A Revit curve as a Segment. Raises NoRegions for one that can't be used."""
+    if isinstance(curve, DB.Line) and curve.IsBound:
+        return Segment(frame.flat(curve.GetEndPoint(0)), frame.flat(curve.GetEndPoint(1)), source)
+    if not isinstance(curve, (DB.Arc, DB.Ellipse)):
+        raise NoRegions(SPLINE)
+    center = frame.flat(curve.Center)
+    if curve.Normal.CrossProduct(frame.normal).GetLength() > SAME_WAY:
+        raise NoRegions(u"One of the arcs or ellipses isn't on the plane of this view.")
+    is_round = isinstance(curve, DB.Arc)
+    x, y = (curve.Radius, curve.Radius) if is_round else (curve.RadiusX, curve.RadiusY)
+    axes = frame.way(curve.XDirection * x), frame.way(curve.YDirection * y)
+    if not curve.IsBound:
+        start = center[0] + axes[0][0], center[1] + axes[0][1]
+        return Segment(start, start, source, center, TAU, None if is_round else axes)
+    ends = [frame.flat(curve.Evaluate(part, True)) for part in (0.0, 0.5, 1.0)]
+    sweep = arc_sweep(*[math.atan2(point[1] - center[1], point[0] - center[0]) if is_round else ellipse_angle(center, axes, point) for point in ends])
+    return Segment(ends[0], ends[2], source, center, sweep, None if is_round else axes)
+
+
+def curve_of(edge, frame):
+    """A Segment as a Revit curve."""
+    start, end = frame.lift(edge.a), frame.lift(edge.b)
+    if edge.center is None:
+        return DB.Line.CreateBound(start, end)
+    if edge.axes is None:
+        return DB.Arc.Create(start, end, frame.lift(edge.point(0.5)))
+    radii = [math.hypot(*axis) for axis in edge.axes]
+    x = frame.lift_way(edge.axes[0]).Normalize()
+    y = frame.lift_way(edge.axes[1])
+    y = (y - x * x.DotProduct(y)).Normalize()               # square to x, whatever was lost on the way
+    first, sweep = edge.start, edge.sweep
+    if sweep < 0:                                           # Revit only takes one that runs forward. With y turned over, this one does
+        y, first, sweep = y.Negate(), -first, -sweep
+    first %= TAU
+    return DB.Ellipse.CreateCurve(frame.lift(edge.center), radii[0], radii[1], x, y, first, first + sweep)
+
+
+# -- what was selected ------------------------------------------------------------------------------------------------
+
+class Selected(object):
+    """The curves that the user selected, in one view. Raises NoRegions when nothing can be made of them."""
+
+    def __init__(self, doc, view, elements):
+        self.doc, self.view = doc, view
+        self.elements = sorted(elements, key=lambda element: eid_int(element.Id))
+        kinds = set(kind_of(element) for element in self.elements)
+        if len(kinds) != 1:
+            raise NoRegions(u"Select one kind of curves at a time: detail lines, model lines or symbolic lines.")
+        self.kind = kinds.pop()
+        if self.kind == "detail" and any(element.OwnerViewId != view.Id for element in self.elements):
+            raise NoRegions(u"Some of these detail lines are in another view.")
+        first = self.elements[0].GeometryCurve
+        self.frame = Frame(view, first.GetEndPoint(0) if first.IsBound else first.Center)
+        self.sources = [read(element.GeometryCurve, self.frame, number) for number, element in enumerate(self.elements)]
+        self.ids = [element.Id for element in self.elements]
+        # What tells whether somebody has changed the curves, or moved all of them together.
+        self.shape = [(way.X, way.Y, way.Z) for way in (self.frame.origin, self.frame.x, self.frame.y)] + [(edge.a, edge.b, edge.center, edge.sweep, edge.axes) for edge in self.sources]
+
+    def whole(self, loop):
+        """A loop as Revit has it."""
+        made = DB.CurveLoop()
+        for edge in loop:
+            made.Append(curve_of(edge, self.frame))
+        return made
+
+    def offset(self, loop, feet):
+        """A loop that is larger all around by ``feet``, or a hole that is smaller. Raises NoRegions when Revit can't make it."""
+        try:
+            return closed([read(curve, self.frame) for curve in DB.CurveLoop.CreateViaOffset(self.whole(loop), feet, self.frame.normal)])
+        except NoRegions:
+            raise
+        except Exception as error:
+            log(u"Curve Boolean: no offset: {}", error)
+            raise NoRegions(u"Revit can't offset this shape by that much. Make the offset smaller.")
+
+
+# -- what regions can be made of --------------------------------------------------------------------------------------------
+
+def is_model_family(doc):
+    """Whether regions of a family lie on a plane of it, and not in its view. Tags, title blocks and profiles have no placement type."""
+    return doc.IsFamilyDocument and doc.OwnerFamily.FamilyPlacementType not in (DB.FamilyPlacementType.ViewBased, DB.FamilyPlacementType.CurveBasedDetail, DB.FamilyPlacementType.Invalid)
+
+
+def outputs_of(doc, frame, fills):
+    """(["lines", and "fills" and "masks" where Revit can make them], why one of them is missing, in a sentence, or "")"""
+    if is_model_family(doc) and max(abs(value) for value in (frame.normal.X, frame.normal.Y, frame.normal.Z)) < 1 - SAME_WAY:
+        return [plans.LINES], u"In a family, Revit only makes regions that are parallel to its level, its front or its side."
+    year, found, why = int(doc.Application.VersionNumber), [plans.LINES], u""
+    if is_model_family(doc) and year < 2023:
+        why = u"Filled regions in a family like this one need Revit 2023 or later."
+    elif fills:
+        found.append(plans.FILLS)
+    else:
+        why = u"This {} has no filled region types yet.".format(u"family" if doc.IsFamilyDocument else u"project")
+    if year >= 2024:
+        found.append(plans.MASKS)
+    else:
+        why = u" ".join([each for each in (why, u"Masking regions need Revit 2024 or later in this tool.") if each])
+    return found, why
+
+
+def _color(color):
+    return "#{:02x}{:02x}{:02x}".format(int(color.Red), int(color.Green), int(color.Blue)) if color is not None and color.IsValid else ""
+
+
+def _look(doc, kind):
+    """{"color": "#rrggbb" or "", "solid": whether it covers what is under it with that color}: of its foreground, or else of its background."""
+    for pattern, color in ((kind.ForegroundPatternId, kind.ForegroundPatternColor), (kind.BackgroundPatternId, kind.BackgroundPatternColor)):
+        element = doc.GetElement(pattern)
+        if element is not None:
+            return {"color": _color(color), "solid": bool(element.GetFillPattern().IsSolidFill)}
+    return {"color": "", "solid": False}
+
+
+def fills_of(doc):
+    """[{"id", "name", "color", "solid"}] of the project's filled region types, by name."""
+    found = []
+    for kind in DB.FilteredElementCollector(doc).OfClass(DB.FilledRegionType):
+        if DB.FilledRegion.IsValidFilledRegionTypeId(doc, kind.Id):
+            look, why = refused(lambda: _look(doc, kind))
+            found.append(dict(look or {"color": "", "solid": False}, id=eid_int(kind.Id), name=DB.Element.Name.GetValue(kind)))
+    return sorted(found, key=lambda each: natural(each["name"]))
+
+
+def styles_of(doc):
+    """[{"id", "name"}] of the lines that can go around a region, by name."""
+    found = [doc.GetElement(key) for key in refused(lambda: list(DB.FilledRegion.GetValidLineStyleIdsForFilledRegion(doc)))[0] or []]
+    return sorted([{"id": eid_int(style.Id), "name": style.Name} for style in found if style is not None], key=lambda each: natural(each["name"]))
+
+
+# -- measures ------------------------------------------------------------------------------------------------------------------
+
+class Measures(object):
+    """As the project writes them."""
+
+    def __init__(self, doc):
+        self.units = doc.GetUnits()
+        self.example = self.length(25 / 304.8 if doc.DisplayUnitSystem == DB.DisplayUnit.METRIC else 1 / 12.0, True)
+
+    def length(self, feet, for_editing=False):
+        return DB.UnitFormatUtils.Format(self.units, DB.SpecTypeId.Length, feet, for_editing)
+
+    def area(self, feet):
+        return DB.UnitFormatUtils.Format(self.units, DB.SpecTypeId.Area, feet, False)
+
+    def read(self, text):
+        """Feet, 0 for an empty text. Raises NoRegions when it is no length."""
+        value = clr.Reference[Double]()
+        if not text:
+            return 0.0
+        if not DB.UnitFormatUtils.TryParse(self.units, DB.SpecTypeId.Length, text, value):
+            raise NoRegions(u"Enter the offset as a length, such as {} or -{}.".format(self.example, self.example))
+        return float(value.Value)
+
+
+def shortest_problem(doc, made):
+    """Raises Refused when a piece is shorter than what Revit draws."""
+    least = doc.Application.ShortCurveTolerance
+    if any(edge.length <= least * 1.01 for _, group in made for loop in group for edge in loop):
+        raise Refused(u"One of the pieces is shorter than what Revit can draw. Draw the curves more simply there.")

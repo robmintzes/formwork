@@ -1,0 +1,99 @@
+# -*- coding: utf-8 -*-
+"""Curve Boolean: whether an offset of a region is still that region, without Revit. Revit offsets each edge by itself, and what comes out can cross itself, lack a part or be turned inside out."""
+from __future__ import absolute_import, division, print_function
+import math
+
+from {{ ns }}_boolean_regions import NoRegions, apart, box_of, cross, distance, dot, inside, intersections, sub
+
+__author__ = {{ author_literal }}
+
+SAME = 1e-6                     # feet
+TOO_FAR = u"The offset is too large for this shape. Make it smaller."
+CORNER = u"Where two parts of an area only meet in a corner, there can't be an offset. Set it to 0, or take one of the areas there out."
+
+
+def is_offset_of(original, edge, offset):
+    if original.axes is not None or edge.axes is not None:
+        return False            # the offset of an ellipse is no ellipse
+    if original.center is None and edge.center is None:
+        a, b = sub(original.b, original.a), sub(edge.b, edge.a)
+        return dot(a, b) > 0 and abs(cross(a, b)) <= SAME * original.length * edge.length and abs(cross(a, sub(edge.point(.5), original.a)) / original.length + offset) <= SAME
+    if original.center is not None and edge.center is not None:
+        radius = original.radius + offset * (1 if original.sweep > 0 else -1)
+        return distance(original.center, edge.center) <= SAME and original.sweep * edge.sweep > 0 and abs(edge.radius - radius) <= SAME
+    return False
+
+
+def is_corner_at(point, edge, offset):
+    """Whether an edge goes around a corner of the original, as an offset that keeps its distance does."""
+    return edge.center is not None and edge.axes is None and distance(edge.center, point) <= SAME and abs(edge.radius - abs(offset)) <= SAME and edge.sweep * offset > 0 and abs(edge.sweep) < math.pi
+
+
+def origins(loop, original, offset):
+    """[the edge of the original that each edge comes from]: every one has to be there, once and in order, wherever Revit begins. A round corner counts to the edge before it. None when it is another shape."""
+    corners = [any(is_corner_at(old.a, edge, offset) for old in original) for edge in loop]
+    plain = [edge for edge, is_corner in zip(loop, corners) if not is_corner]
+    count, best = len(original), None
+    if len(plain) != count:
+        return None
+    for turn in range(count):
+        if all(is_offset_of(original[(at + turn) % count], edge, offset) for at, edge in enumerate(plain)):
+            far = sum(distance(original[(at + turn) % count].point(.5), edge.point(.5)) for at, edge in enumerate(plain))
+            if best is None or far < best[0]:
+                best = far, turn
+    if best is None:
+        return None
+    found, at = [], best[1] - 1
+    for edge, is_corner in zip(loop, corners):
+        at += 0 if is_corner else 1
+        found.append(original[at % count])
+    return found
+
+
+def contains(group, point):
+    return inside(group[0], point) and not any(inside(hole, point) for hole in group[1:])
+
+
+def is_pinched(group, tolerance=1e-7):
+    """Whether two loops of a region touch: a hole and the outline, or two holes."""
+    return any(intersections(a, b, tolerance) for i, loop in enumerate(group) for other in group[i + 1:] for a in loop for b in other)
+
+
+def validate_group(group, original, offset, tolerance=1e-7):
+    """Raises NoRegions unless ``group`` is what ``original`` looks like with this offset. Each edge gets the source of the one that it comes from."""
+    for loop, old in zip(group, original):
+        found = origins(loop, old, offset)
+        if found is None:
+            raise NoRegions(TOO_FAR)
+        for edge, source in zip(loop, found):
+            edge.source, edge.also = source.source, source.also
+        for i, edge in enumerate(loop):
+            if distance(edge.b, loop[(i + 1) % len(loop)].a) > tolerance:
+                raise NoRegions(TOO_FAR)
+            for j in range(i + 1, len(loop)):
+                hits = intersections(edge, loop[j], tolerance)
+                adjacent = j == i + 1 or (i == 0 and j == len(loop) - 1)
+                if hits and (not adjacent or any(
+                        not any(distance(p, a) <= tolerance and distance(p, b) <= tolerance
+                                for a in (edge.a, edge.b) for b in (loop[j].a, loop[j].b)) for p in hits)):
+                    raise NoRegions(TOO_FAR)
+    if is_pinched(group, tolerance):
+        raise NoRegions(TOO_FAR)
+    for i, hole in enumerate(group[1:]):
+        if not inside(group[0], hole[0].point(.5)) or any(
+                inside(other, hole[0].point(.5)) for j, other in enumerate(group[1:]) if i != j):
+            raise NoRegions(TOO_FAR)
+
+
+def validate_disjoint(groups, tolerance=1e-7):
+    boxes = sorted([(box_of(group[0]), number) for number, group in enumerate(groups)])
+    for at, (box, number) in enumerate(boxes):
+        for other_box, other_number in boxes[at + 1:]:
+            if other_box[0] > box[2] + tolerance:
+                break                       # and so are all that follow: they are sorted by their left side
+            if apart(box, other_box, tolerance):
+                continue
+            group, other = groups[number], groups[other_number]
+            if (any(intersections(a, b, tolerance) for loop in group for loop2 in other for a in loop for b in loop2)
+                    or contains(group, other[0][0].point(.5)) or contains(other, group[0][0].point(.5))):
+                raise NoRegions(u"With this offset, the areas would overlap. Make it smaller or negative, or combine areas next to each other.")

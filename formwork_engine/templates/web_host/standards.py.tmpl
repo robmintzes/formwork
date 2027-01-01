@@ -1,0 +1,196 @@
+# -*- coding: utf-8 -*-
+"""What levels are called, and where levels and grids belong: the firm's answer, or the project's own (generated, managed file).
+
+``FIRM`` comes from firm.json. A project that does it differently says so once, in a hidden record that travels with the project, so that everybody who works in it gets the same. The record only has what
+differs, and what somebody has said for this project stays, also when another firm's toolbar writes it. Every toolbar made with Formwork uses this same schema. Revit doesn't let a schema change under its id: other fields need a new SCHEMA, and that is why it has
+one text field with JSON in it.
+"""
+from __future__ import absolute_import, print_function
+import json
+import time
+
+from pyrevit import DB
+from System import Guid, String
+
+from .changes import Refused, in_one_step, in_transaction
+from .log import log
+
+FIRM = {
+{{ firm }}
+}
+WHOSE = {{ whose }}
+FLOOR = "{floor}"               # in the name of a level, where the floor's own name goes
+NAMES = "finish_name", "slab_name"
+KEYS = NAMES + ("finish_head", "slab_head", "distance_parameter", "workset")
+FORBIDDEN = u"\\:{}[]|;<>?`~"   # in any name in Revit
+LONGEST = 80
+SCHEMA = "8c0f3e52-6a1d-4b7e-9d35-2f7b1c94e6a8"
+NAME = "FormworkRevitStandards"
+FIELD = "text"
+VERSION = 1
+
+try:
+    TEXT = (str, unicode)       # noqa: F821 - IronPython 2.7
+except NameError:
+    TEXT = (str,)
+
+
+class Standards(object):
+    """``values``: {key: text} for all KEYS. ``own``: the keys that this project has an answer of its own for. ``trouble``: a sentence when it has a record that can't be used, or ""."""
+
+    def __init__(self, values, own=(), trouble=u""):
+        self.values, self.own, self.trouble = values, set(own), trouble
+
+    def __getitem__(self, key):
+        return self.values[key]
+
+
+# -- what can be an answer ---------------------------------------------------------------------
+
+def problem(key, value):
+    """Why a value can't be the answer for a key, in a sentence, or ""."""
+    text = value.strip() if isinstance(value, TEXT) else u""
+    if not text:
+        return u"This can't be empty."
+    if len(text) > LONGEST:
+        return u"This is longer than {} characters.".format(LONGEST)
+    rest = text
+    if key in NAMES:
+        if text.count(FLOOR) != 1:
+            return u"This needs {} once, where the name of the floor goes.".format(FLOOR)
+        rest = text.replace(FLOOR, u"")
+        if not rest.strip(u" -_.,"):
+            return u"This needs a word beside {}, or nobody can tell the two levels of a floor apart.".format(FLOOR)
+    bad = sorted(set(each for each in rest if each in FORBIDDEN or each < u" "))
+    return u"Revit doesn't allow this in a name: {}".format(u" ".join(bad)) if bad else u""
+
+
+def problems(values):
+    """{key: why it can't be used} of a whole set of answers."""
+    found = dict((key, problem(key, values.get(key))) for key in KEYS)
+    if not found["finish_name"] and not found["slab_name"] and values["finish_name"].strip().lower() == values["slab_name"].strip().lower():
+        found["slab_name"] = u"Both levels of a floor would get the same name."
+    return dict((key, why) for key, why in found.items() if why)
+
+
+# -- the project's record ----------------------------------------------------------------------
+
+def _storage():
+    from Autodesk.Revit.DB import ExtensibleStorage        # here, because a stand-in without it can still use the rest
+    return ExtensibleStorage
+
+
+def _schema():
+    """The schema, made when Revit doesn't know it yet."""
+    storage = _storage()
+    found = storage.Schema.Lookup(Guid(SCHEMA))
+    if found is not None:
+        return found
+    # Everybody may read and write: Revit would check a vendor against the add-in that asks, and that is pyRevit.
+    builder = storage.SchemaBuilder(Guid(SCHEMA))
+    builder.SetSchemaName(NAME)
+    builder.SetReadAccessLevel(storage.AccessLevel.Public)
+    builder.SetWriteAccessLevel(storage.AccessLevel.Public)
+    builder.AddSimpleField(FIELD, String)
+    return builder.Finish()
+
+
+def _record(doc):
+    """(the element that has the record, its text), or (None, ""). Two people who each made one before they synchronized leave two: the one that was written last counts, for all alike."""
+    storage, found = _storage(), []
+    schema = storage.Schema.Lookup(Guid(SCHEMA))
+    if schema is None:              # Revit knows the schemas of the projects that are open, so this one has no record
+        return None, u""
+    for element in DB.FilteredElementCollector(doc).OfClass(storage.DataStorage):
+        entity = element.GetEntity(schema)
+        if entity.IsValid():
+            text = entity.Get[String](FIELD) or u"" if schema.GetField(FIELD) is not None else u""
+            found.append((_said(text).get("changed", 0), element.UniqueId, element, text))
+    return max(found, key=lambda each: each[:2])[2:] if found else (None, u"")
+
+
+def _said(text):
+    """What a record says, as a dictionary. {} when it can't be read. Of a newer version, only that it is one."""
+    try:
+        said = json.loads(text)
+    except ValueError:
+        return {}
+    if not isinstance(said, dict) or not isinstance(said.get("version"), int):
+        return {}
+    if said["version"] > VERSION:
+        return {"version": said["version"], "changed": float("inf")}            # it comes before any that this version has written
+    return said if isinstance(said.get("changed"), (int, float)) and isinstance(said.get("levels"), dict) else {}
+
+
+def _is_newer(said):
+    return said.get("version", 0) > VERSION
+
+
+def _answers(said):
+    """(the project's own answers that can be used, the keys of those that can't)"""
+    own = dict((key, value.strip()) for key, value in said.get("levels", {}).items() if key in KEYS and not problem(key, value))
+    return own, sorted(key for key in said.get("levels", {}) if key in KEYS and key not in own)
+
+
+def read(doc):
+    """The Standards that count in a project."""
+    element, text = _record(doc)
+    if element is None:
+        return Standards(dict(FIRM))
+    said = _said(text)
+    if not said:
+        return Standards(dict(FIRM), (), u"This project has names of its own, but they can't be read. The ones of {} are used.".format(WHOSE))
+    if _is_newer(said):
+        return Standards(dict(FIRM), (), u"This project has names of its own that a newer version of this toolbar has saved. The ones of {} are used.".format(WHOSE))
+    own, lost = _answers(said)
+    values = dict(FIRM, **own)
+    wrong = problems(values)
+    if wrong:                       # each is fine, and together they aren't
+        log(u"standards: the project's names don't go together: {}", wrong)
+        return Standards(dict(FIRM), (), u"This project has names of its own, but they don't go together. The ones of {} are used.".format(WHOSE))
+    return Standards(values, own, u"{} of this project's own names can't be used, so {} the one of {}.".format(len(lost), u"it is" if len(lost) == 1 else u"they are", WHOSE) if lost else u"")
+
+
+def write(doc, values, warnings, replaces=False):
+    """Have a project keep these values, {key: text} for all KEYS, for everybody in it. What differs from the firm's is kept, and what the project had said before and is the same now: another firm's toolbar can have other answers
+    of its own. The rest follows the firm. One step in Undo. A record that can't be read is only written over when it ``replaces`` it on purpose. Returns the Standards as the project has them then. Raises Refused with a sentence."""
+    wrong = problems(values)
+    if wrong:
+        raise Refused(wrong[sorted(wrong)[0]])
+    wanted = dict((key, values[key].strip()) for key in KEYS)
+    element, text = _record(doc)
+    said = _said(text)
+    if _is_newer(said):
+        raise Refused(u"A newer version of this toolbar has saved this project's names, so this one can't change them.")
+    if element is not None:
+        if not said and not replaces:
+            raise Refused(u"This project has names of its own that can't be read. Save them anew with Change for this project first.")
+        _is_free(doc, element)
+    before = _answers(said)[0]
+    record = json.dumps({"version": VERSION, "changed": max(int(time.time()), int(said.get("changed", 0)) + 1),
+                         "levels": dict((key, value) for key, value in wanted.items() if value != FIRM[key] or before.get(key) == value)}, sort_keys=True, ensure_ascii=False)
+
+    def keep():
+        storage, schema = _storage(), _schema()
+        entity = storage.Entity(schema)
+        entity.Set[String](FIELD, u"" + record)
+        (element if element is not None else storage.DataStorage.Create(doc)).SetEntity(entity)
+
+    def keep_and_look():
+        in_transaction(doc, "Names for this project", keep, warnings)
+        made = read(doc)
+        if made.values != wanted:
+            raise Refused(u"Revit did not keep the names for this project.")
+        return made
+    return in_one_step(doc, "Names for this project", keep_and_look)
+
+
+def _is_free(doc, element):
+    """Raise Refused when somebody else has the record, or has changed it."""
+    if not doc.IsWorkshared or doc.IsDetached:          # a detached one has no central model to ask
+        return
+    if DB.WorksharingUtils.GetCheckoutStatus(doc, element.Id) == DB.CheckoutStatus.OwnedByOtherUser:
+        owner = DB.WorksharingUtils.GetWorksharingTooltipInfo(doc, element.Id).Owner
+        raise Refused(u"{} is changing the names for this project. Ask them to synchronize, then try again.".format(owner or u"Somebody else"))
+    if DB.WorksharingUtils.GetModelUpdatesStatus(doc, element.Id) in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral):
+        raise Refused(u"Somebody has changed the names for this project. Reload Latest, then try again.")

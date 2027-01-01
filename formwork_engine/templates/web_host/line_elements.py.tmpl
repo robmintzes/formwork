@@ -35,9 +35,11 @@ def out_of_reach(doc, element):
     New lines go to the option that is being edited, or else to the main model, and Revit has no way to move them."""
     if edited_by_another(doc, element):
         return "being edited by someone else."
-    if kind_of(element) == "detail" or doc.IsFamilyDocument:
+    if doc.IsFamilyDocument:
         return None
     option, edited = element.DesignOption, DB.DesignOption.GetActiveDesignOptionId(doc)
+    if option is None and kind_of(element) == "detail":
+        return None                 # Revit draws one in its view, whatever option is being edited
     if option is None:
         return None if edited == DB.ElementId.InvalidElementId else (
             "in the main model, and a design option is being edited. Finish editing the option first.")

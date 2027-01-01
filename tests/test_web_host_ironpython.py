@@ -7,8 +7,11 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 import zipfile
 
@@ -634,6 +637,172 @@ result = {"text": dumps({"taken": taken, "unique": project["worksets"][0]["uniqu
                          "names": [row["name"] for row in plan.for_page()["rows"]], "summary": done["summary"], "reasons": [row["reason"] for row in done["rows"]],
                          "first": plans.first_workset(project, u"M\u00f6bel"), "wrong": plans.wrong_with(u"a|\u00f6", reader.is_valid_name), "surprises": len(plans.surprises(plan, plan)),
                          "events": last}).encode("unicode_escape")}
+"""
+
+# Align Scope Box and Align Section Box, all of their Python, on the stand-in Revit: clicks in the model and in a link that is turned, names that aren't ASCII, and one that is of no use. The modules are the same,
+# so the second tool finds them loaded, as it can in pyRevit.
+ALIGN_SCRIPT = r"""import imp, math, os, sys, types
+
+sys.path[:0] = [case["lib"], case["support"], case["scope"]]
+import revit_align
+from revit_align import Canceled, Clicked, XYZ
+doc, alerts, steps = revit_align.project(), [], []
+found = revit_align.modules(doc, alerts)
+found["Autodesk.Revit.DB"].ElementId = revit_align.revit_links.ElementId
+found["Autodesk.Revit.DB"].ElementId.InvalidElementId = revit_align.NONE
+found["pyrevit.revit"].uidoc = doc.uidoc
+sys.modules.update(dict((name, module) for name, module in found.items() if not name.startswith("System")))        # that is the real one
+class Guide(object):
+    def __init__(self, title, steps=1, uidoc=None):
+        pass
+    def __enter__(self):
+        return self
+    def __exit__(self, *error):
+        return False
+    def step(self, index, text, hint=None):
+        steps.append(hint)
+kit = types.ModuleType("bimxbert_ui.selection_guide")
+kit.SelectionGuide = Guide
+sys.modules.update({"bimxbert_ui": types.ModuleType("bimxbert_ui"), "bimxbert_ui.selection_guide": kit})
+scope = imp.load_source("align_scope", os.path.join(case["scope"], "script.py"))
+section = imp.load_source("align_section", os.path.join(case["section"], "script.py"))
+doc.source.Title, doc.box._name = u"M\u00f6bel \u6771", u"Ebene \u00dc"
+def turned(tool, *clicks):
+    doc.uidoc.Selection.clicks = list(clicks)
+    tool.main()
+    frame = doc.view.GetSectionBox().Transform.BasisX
+    return round(math.degrees(doc.box.turned if tool is scope else math.atan2(frame.Y, frame.X)), 6)
+box = Clicked(doc.box)
+said = [turned(scope, Clicked(doc.wall, "side", XYZ(9, 9, 4)), box), turned(scope, Canceled(), Clicked(doc.source.wall, link=doc.link), box), turned(scope, Canceled(), Clicked(doc.source.wall, link=doc.link), box),
+        turned(scope, Clicked(doc.arc), box), turned(section, Clicked(doc.grid)), turned(section, Clicked(doc.wall, "top", XYZ(9, 9, 9)))]
+doc.uidoc.Selection.selected = [doc.wall.Id]
+said += [turned(section), turned(section, Clicked(doc.table, "edge", doc.table.frame.OfPoint(XYZ(-2, -1.5, 2.5)))), turned(section, Clicked(doc.wall, "refused", XYZ(0, 5, 0)))]
+result = {"alerts": [each.encode("unicode_escape") for each in alerts], "said": said, "steps": steps, "left": len(doc.uidoc.Selection.selected), "events": doc.events[-1]}
+"""
+
+# 3D by Selection's whole Python but the window, on the stand-in Revit: names that aren't ASCII, a real Double for lengths, a room in a link that is turned, and two views, one of them in another folder.
+SELECTION_SCRIPT = r"""import sys, types
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+import revit_selection
+doc = revit_selection.project()
+found = revit_selection.modules(doc)
+found["Autodesk.Revit.DB"].ElementId = revit_selection.ElementId
+sys.modules.update(dict((name, module) for name, module in found.items() if not name.startswith("System")))
+import bimxbert_select3d_reader as reader
+import bimxbert_select3d_rules as rules
+import bimxbert_select3d_writer as writer
+from bimxbert_web.bridge import dumps
+
+doc.source.Title, doc.source.room.own, doc.source.room.Number = u"M\u00f6bel \u6771", u"K\u00fcche", u"\u00dc1"
+picked = reader.Picked(doc)
+picked.add([revit_selection.Reference(doc.link, doc.source.room)])
+items, box, without = picked.look()
+places = reader.places_of(doc)
+name = rules.suggested(items, u"J\u00fcrgen", reader.names_of_views(doc))
+view, notes = writer.make(doc, "3D by Selection", name, places[0], rules.grown(box, 2.0))
+picked.add([revit_selection.Reference(doc.chair), revit_selection.Reference(doc.ghost)])
+more = picked.look()
+second, others = writer.make(doc, "3D by Selection", rules.suggested(more[0], u"J\u00fcrgen", reader.names_of_views(doc)), places[1], rules.grown(more[1], 0.5))
+lengths = reader.Lengths(doc)
+kept = rules.with_kept({}, u"c:\\k\u00fcche.rvt", places[1]["key"], 2, lambda settings: True)
+result = {"text": dumps({"what": rules.what(items), "names": [view.Name, second.Name], "texts": [view.texts, second.texts], "notes": notes + others, "low": [round(each, 6) for each in box[0]], "more": rules.what(more[0]),
+                         "without": rules.left_out(more[2]), "kept": rules.kept_for(kept, u"c:\\k\u00fcche.rvt"), "first": rules.first_place(places, ""), "events": doc.events[-1],
+                         "problem": rules.problem_of_name(u"a|\u00f6", reader.names_of_views(doc), reader.DB.NamingUtils.IsValidName), "offset": lengths.text(lengths.first)}).encode("unicode_escape")}
+"""
+
+# Curve Boolean's whole Python but the window, on the stand-in Revit: regions of a square, a circle and an ellipse, complex numbers for where round things meet, an offset, and names that aren't ASCII.
+BOOLEAN_SCRIPT = r"""import sys, types
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+import revit_regions
+doc = revit_regions.project()
+found = revit_regions.modules(doc)
+del found["System.Collections.Generic"], found["System.Collections"], found["System"]           # the real ones
+sys.modules.update(found)
+import bimxbert_boolean_curves as curves
+import bimxbert_boolean_plan as plans
+import bimxbert_boolean_regions as regions
+import bimxbert_boolean_writer as writer
+from bimxbert_web.bridge import dumps
+
+doc.fills[0]._name = u"M\u00f6bel \u6771"
+measures = curves.Measures(doc)
+fills, styles = curves.fills_of(doc), curves.styles_of(doc)
+def made(elements, **sent):
+    selected = curves.Selected(doc, doc.view, elements)
+    arrangement = regions.Arrangement(selected.sources)
+    settings = plans.settings_in(sent, len(arrangement.regions), [each["id"] for each in fills], [each["id"] for each in styles], curves.outputs_of(doc, selected.frame, fills)[0])
+    shapes = plans.shapes(arrangement, settings, measures.read(settings["offset"]), selected.offset)
+    page = plans.regions_for_page(arrangement, measures.area)
+    new, notes = writer.make(doc, "Curve Boolean", selected, shapes, settings)
+    return [each["area"] for each in page], plans.in_words(shapes, settings["output"]), notes
+lines = made(doc.all_lines, selected=[0, 1, 2, 3])
+fill = [each["id"] for each in fills if each["name"] == u"M\u00f6bel \u6771"][0]
+filled = made(doc.all_lines, selected=[3], output="fills", fill=fill, offset="6\"", delete=True)
+round_ones = made(revit_regions.draw(doc, revit_regions.ellipse(0, 0, 12, 6), revit_regions.ellipse(6, 0, 4, 9)), selected=[0, 1], output="masks")
+try:
+    made(revit_regions.draw(doc, revit_regions.ellipse(0, 0, 12, 6)), selected=[0], offset="1'")
+    why = ""
+except regions.NoRegions as reason:
+    why = u"{}".format(reason)
+try:
+    measures.read(u"\u00fc")
+except regions.NoRegions as reason:
+    wrong = u"{}".format(reason)
+region = [each for each in doc.all() if isinstance(each, revit_regions.FilledRegion)][0]
+import time
+import bimxbert_boolean_offsets as offsets
+began = time.time()
+tiles = regions.Arrangement([regions.Segment(*ends) for at in range(21) for ends in (((at, 0), (at, 20)), ((0, at), (20, at)))])
+groups = tiles.region_groups(range(400), False)
+inset = [[[regions.Segment((x + dx, y + dy), (x + ex, y + ey)) for dx, dy, ex, ey in ((.1, .1, .9, .1), (.9, .1, .9, .9), (.9, .9, .1, .9), (.1, .9, .1, .1))]] for x, y in [min(edge.a for edge in group[0]) for group in groups]]
+for new, old in zip(inset, groups):
+    offsets.validate_group(new, old, -.1)
+offsets.validate_disjoint(inset)
+seconds = time.time() - began
+result = {"text": dumps({"lines": lines, "filled": filled, "round": round_ones, "why": why, "wrong": wrong, "names": [each["name"] for each in fills], "gone": [line.IsValidObject for line in doc.all_lines],
+                         "tiles": len(groups), "seconds": seconds, "size": round(sum(curve.Length for curve in region.loops[0]), 6), "events": doc.events[-1]}).encode("unicode_escape")}
+"""
+
+# Custom Spot Elevation's whole Python but the window, on the stand-in Revit: the firm's labels from their file, what Revit can measure, a label that is added to a family and isn't ASCII, and one that is there.
+SPOT_SCRIPT = r"""import io, os, sys
+
+sys.path[:0] = [case["lib"], case["support"], case["tool"]]
+import revit_spots
+doc = revit_spots.project()
+found = revit_spots.modules(doc)
+sys.modules.update(dict((name, module) for name, module in found.items() if not name.startswith("System")))
+import bimxbert_spot_reader as reader
+import bimxbert_spot_symbols as symbols
+import bimxbert_spot_words as words
+import bimxbert_spot_writer as writer
+from bimxbert_web.bridge import dumps
+
+reader.Enum = found["System"].Enum
+with io.open(os.path.join(case["tool"], "labels.json"), "r", encoding="utf-8-sig") as stream:
+    vocabulary = words.vocabulary_in(stream.read())
+doc.ceiling.kind.FamilyName, doc.ceiling.kind._name = u"Decke \u6771", u"T\u00fcr"
+what = reader.clicked(doc, doc.ceiling)
+suggested = words.suggested(vocabulary, what["family"], what["type"], what["category"])
+clicked, head = revit_spots.click(doc.counter, "counter:SURFACE", 5, 3), revit_spots.XYZ(9, 0, 6)
+kind, level = doc.usual, doc.levels[1]
+places = reader.places(doc, doc.view, clicked)
+tried = writer.try_out(doc, doc.view, places, head, kind, level)
+label = words.label_in(u"m\u00f6bel \u6771", "T.O.", vocabulary)
+symbol = reader.symbol_of(doc, kind)
+new = symbols.add(doc, symbol.Family, label, reader.name_of(symbol))
+spot, notes = writer.place(doc, "Custom Spot Elevation", doc.view, tried, head, kind, level, label, new)
+family = reader.symbol_of(doc, kind).Family
+there = [shown for shown, _ in symbols.read(doc, family).values()]
+second, others = writer.place(doc, "Custom Spot Elevation", doc.view, tried, head, kind, level, label, reader.kinds_of(doc, family)[label])
+wrong = ""
+try:
+    words.vocabulary_in(u'{"prefixes": 5}')
+except ValueError as reason:
+    wrong = u"{}".format(reason)
+result = {"text": dumps({"what": what, "suggested": suggested, "label": label, "notes": notes, "others": others, "type": spot.kind._name, "again": second.GetTypeId() == spot.GetTypeId(), "height": tried["at"].Z, "wrong": wrong,
+                         "labels": [each["label"] for each in words.all_labels(vocabulary, there) if each["there"]], "events": doc.events[-1]}).encode("unicode_escape")}
 """
 
 # Material Legend's whole Python but the window, on the stand-in Revit: a real Guid and String, .NET lists, a record that is kept as
@@ -1414,6 +1583,112 @@ found = built_in(Category(3))
 result = {"same": found == System.DayOfWeek.Wednesday, "in": found in set([System.DayOfWeek.Wednesday]), "text": str(found), "own": built_in(Category(77)) == System.DayOfWeek.Wednesday, "own_text": str(built_in(Category(77)))}
 """
 
+# The names for levels, with a hidden record that is made up. JSON and letters that aren't ASCII are what can go wrong here.
+STANDARDS_SCRIPT = r"""import sys, types, System
+
+sys.path.insert(0, case["lib"])
+class Named(object):
+    def __init__(self, **values): self.__dict__.update(values)
+class Entity(object):
+    def __init__(self, schema=None): self.schema, self.text = schema, u""
+    def IsValid(self): return self.schema is not None
+    Get = property(lambda self: {System.String: lambda name: self.text})
+    Set = property(lambda self: {System.String: lambda name, value: setattr(self, "text", value)})
+class DataStorage(object):
+    UniqueId, Id, entity = "one", 1, Entity()
+    def GetEntity(self, schema): return self.entity
+    def SetEntity(self, entity): self.entity = entity
+    @staticmethod
+    def Create(doc):
+        doc.stored.append(DataStorage())
+        return doc.stored[-1]
+class Schema(object):
+    made = None
+    @staticmethod
+    def Lookup(guid): return Schema.made
+class Builder(object):
+    def __init__(self, guid): self.guid = guid
+    def __getattr__(self, name): return lambda *args: None
+    def GetField(self, name): return name
+    def Finish(self):
+        Schema.made = self
+        return self
+class Change(object):
+    def __init__(self, doc, name): self.is_open = False
+    def Start(self):
+        self.is_open = True
+        return "Started"
+    def Commit(self):
+        self.is_open = False
+        return "Committed"
+    Assimilate = Commit
+    def HasStarted(self): return True
+    def HasEnded(self): return not self.is_open
+    def GetFailureHandlingOptions(self): return Builder(None)
+    def SetFailureHandlingOptions(self, options): pass
+    def Dispose(self): pass
+def module(name, **values):
+    made = types.ModuleType(name)
+    made.__dict__.update(values)
+    sys.modules[name] = made
+    return made
+storage = module("Autodesk.Revit.DB.ExtensibleStorage", Entity=Entity, DataStorage=DataStorage, Schema=Schema, SchemaBuilder=Builder, AccessLevel=Named(Public=1))
+errors = module("Autodesk.Revit.Exceptions", **dict((name, type(name, (Exception,), {})) for name in ("ArgumentException", "InvalidOperationException", "CorruptModelException", "ModificationForbiddenException",
+                                                                                                   "ModificationOutsideTransactionException", "RegenerationFailedException")))
+revit_db = module("Autodesk.Revit.DB", ExtensibleStorage=storage)
+module("Autodesk", Revit=module("Autodesk.Revit", DB=revit_db, Exceptions=errors))
+db = module("pyrevit.DB", TransactionStatus=Named(Started="Started", Committed="Committed", RolledBack="RolledBack"), Transaction=Change, TransactionGroup=Change, IFailuresPreprocessor=object,
+            FilteredElementCollector=lambda doc: Named(OfClass=lambda kind: doc.stored))
+module("pyrevit", DB=db)
+from bimxbert_web import standards
+doc = Named(stored=[], IsWorkshared=False)
+name = u"{floor} Fu\u00dfboden \u5b8c"
+made = standards.write(doc, dict(standards.FIRM, finish_name=name), [])
+again = standards.read(doc)
+try:
+    standards.write(doc, dict(standards.FIRM, workset=u"\u00dc|"), [])
+    why = u""
+except Exception as error:
+    why = u"{}".format(error)
+result = {"same": made["finish_name"] == name and again["finish_name"] == name, "own": sorted(again.own), "slab": again["slab_name"], "why": why.encode("unicode_escape"), "text": doc.stored[0].entity.text.encode("unicode_escape")}
+"""
+
+# What level names are read as, and what becomes of the floors. It runs here and in CPython, and has to say the same.
+LEVELS_WORK = r"""
+def level_work(names, plan):
+    firm = {"finish_name": u"{floor} FFL", "slab_name": u"{floor} TOS"}
+    said, say = [], lambda feet: u"{:.2f}".format(feet)
+    floors = [u"Level 2", u"-1", u"\u20132", u"02", u"ROOF", u"\u00c9tage 3", u"B1 (Mezz)", u"\u5730\u4e0b1\u5c42", u"\u0130stanbul", u"Stra\u00dfe", u"L2 F", u"e\u0301", u"", u"Muffin", u"2nd - Floor"]
+    ends = [u"", u" FFL", u"_ffl", u" F.F.L.", u" (FF)", u" fin  flr", u" TOS", u"\u2013TOS", u" T.O.S.", u" t.o. slab", u" TO Structure", u" SSL", u"FFL", u" \u017f\u017fl", u" Fertigfu\u00dfboden", u" \u5b8c"]
+    for first in (u"FFL ", u"T.O.S. - ", u"ffl-", u"(SSL) ", u"Finished  Floor ", u"T.O. slab\u2013", u"fin. flr ", u"FFL - -"):
+        for floor in floors:
+            both = names.Names(firm, firm)
+            said += [u"{}|{}".format(*both.split(first + floor)), u"{}|{}".format(*both.split(first + floor + u" TOS")), both.floor_typed(first + floor)]
+    for finish, slab in ((u"{floor} FFL", u"{floor} TOS"), (u"{floor} TOS", u"{floor} FFL"), (u"FFL-{floor}", u"TOS-{floor}"), (u"{floor}F", u"{floor}S"), (u"{floor}1", u"9{floor}"), (u"{floor} Fertigfu\u00dfboden", u"{floor} Rohbau"), (u"{floor} \u5b8c", u"{floor} (HOST WALLS & DOORS)")):
+        both = names.Names({"finish_name": finish, "slab_name": slab}, firm)
+        for floor in floors:
+            for end in ends + [finish.split(u"{floor}")[1], slab.split(u"{floor}")[1]]:
+                role, found = both.split(floor + end)
+                said.append(u"{}|{}|{}".format(role, found, both.floor_typed(floor + end)))
+        levels = [plan.Level(number, floor + end, number * 0.25, [7] if number % 3 else [], 1) for number, (floor, end) in enumerate([(floor, end) for floor in floors for end in ends[:9]])]
+        linked = [plan.Linked(7, number, floor, number * 1.5) for number, floor in enumerate(floors)]
+        for role in names.ROLES:
+            for floor in plan.floors(levels[::7] + linked, role, 0.25, levels, linked, both, say):
+                said.append(u"|".join([floor.name, floor.partner_name, u"{}".format(floor.makes_partner), floor.why] + floor.notes))
+        for each in linked:
+            here, why = plan.here_for(each, names.SLAB, levels, linked, both, say)
+            said.append(u"{}|{}".format(getattr(here, "id", None), why))
+        said.append(u"{}".format([getattr(plan.linked_for(level, linked), "id", None) for level in levels]))
+        said += [plan.pair(floor, 500.0, 0.25, levels[::3], both, say)["why"] for floor in floors]
+    return said
+"""
+LEVELS_SCRIPT = r"""import sys
+sys.path[:0] = [case["lib"], case["tool"]]
+import bimxbert_levels_names as names, bimxbert_levels_plan as plan
+""" + LEVELS_WORK + r"""
+result = {"said": u"\n".join(level_work(names, plan)).encode("unicode_escape")}
+"""
+
 CHANGES_SCRIPT = r"""import sys, types, System
 
 sys.path[:0] = [case["lib"], case["support"]]
@@ -1656,6 +1931,17 @@ def _excel_processes() -> set[int]:
     listed = subprocess.run(["tasklist", "/FI", "IMAGENAME eq EXCEL.EXE", "/FO", "CSV", "/NH"], capture_output=True, text=True,
                             check=True, timeout=30, creationflags=ironpython.NO_WINDOW)
     return {int(row[1]) for row in csv.reader(listed.stdout.splitlines()) if len(row) > 1}
+
+
+def _level_modules(tool: Path) -> list:
+    """The generated modules of the level tools that need no Revit, in this Python."""
+    made = []
+    for name in ("bimxbert_levels_names", "bimxbert_levels_plan"):
+        module = types.ModuleType(name)
+        with mock.patch.dict(sys.modules, {each.__name__: each for each in made}):
+            exec(compile((tool / (name + ".py")).read_text(encoding="utf-8"), name, "exec"), module.__dict__)
+        made.append(module)
+    return made
 
 
 class IronPythonWebHostTests(unittest.TestCase):
@@ -2011,6 +2297,80 @@ class IronPythonWebHostTests(unittest.TestCase):
     def test_copy_scope_boxes_on_netcore(self) -> None:
         self._boxes_run(ironpython.NETCORE)
 
+    def _align_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        scope, section = [next(self.workspace.glob("extensions/*.extension/*.tab/Views.panel/" + name + ".pushbutton")) for name in ("AlignScopeBox", "AlignSectionBox")]
+        found, details = self._run(runtime, ALIGN_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "scope": str(scope), "section": str(section)})
+        self.assertEqual(found["said"], [20, 30, 30, 11.309932, 12, 12, 20, 25, 25], details)
+        self.assertEqual([each.encode("ascii").decode("unicode_escape") for each in found["alerts"]], [
+            "Ebene Ü is in line with Walls: Core (in Möbel 東) already.", "It lies flat, so it has no direction in plan. Click an upright face or an edge instead.",
+            "Revit doesn't say clearly which way this one runs. Click another edge of it, or a wall, a grid or a line instead."], details)
+        self.assertEqual((found["left"], found["events"]), (0, "one step: Align Section Box"), details)
+
+    def test_align_boxes_on_netfx(self) -> None:
+        self._align_run(ironpython.NETFX)
+
+    def test_align_boxes_on_netcore(self) -> None:
+        self._align_run(ironpython.NETCORE)
+
+    def _selection_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Views.panel/ThreeDBySelection.pushbutton"))
+        result, details = self._run(runtime, SELECTION_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)})
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertEqual((found["what"], found["more"], found["without"]), ("Room Ü1 Küche in Möbel 東", "2 elements, 1 of them in Möbel 東", "One more has no shape in 3D, so it is left out."), details)
+        self.assertEqual((found["names"], found["notes"], found["events"]), (["3D - Ü1 Küche", "3D - Jürgen - 01"], [], "commit 3D by Selection"), details)
+        self.assertEqual([texts["View Category"] for texts in found["texts"]], ["02-Presentation", "03-Coordination"], details)
+        self.assertEqual((found["low"], found["kept"]), ([95.0, 50.0, 5.0], [found["first"], 2.0]), details)
+        self.assertRegex(found["problem"], "^Revit names can't have any of these", details)
+
+    def test_3d_by_selection_on_netfx(self) -> None:
+        self._selection_run(ironpython.NETFX)
+
+    def test_3d_by_selection_on_netcore(self) -> None:
+        self._selection_run(ironpython.NETCORE)
+
+    def _boolean_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Elements.panel/CurveBoolean.pushbutton"))
+        result, details = self._run(runtime, BOOLEAN_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)})
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertEqual((found["lines"], found["filled"]), ([["89.72 SF", "6.28 SF", "6.28 SF", "4.00 SF"], "6 lines", []], [["89.72 SF", "6.28 SF", "6.28 SF", "4.00 SF"], "1 filled region", []]), details)
+        self.assertEqual((found["size"], found["gone"], found["names"][0]), (12.0, [False] * 9, "Carpet"), details)
+        self.assertIn("Möbel 東", found["names"], details)
+        self.assertRegex(found["why"], "elliptical edge", details)
+        self.assertRegex(found["wrong"], "^Enter the offset as a length", details)
+        self.assertEqual((len(found["round"][0]), found["round"][1], found["events"]), (5, "1 masking region", "one step: Curve Boolean"), details)
+        self.assertEqual(found["tiles"], 400, details)
+        self.assertLess(found["seconds"], 5, "a floor of 400 tiles, each by itself and with an offset, on the thread that draws Revit")
+
+    def test_curve_boolean_on_netfx(self) -> None:
+        self._boolean_run(ironpython.NETFX)
+
+    def test_curve_boolean_on_netcore(self) -> None:
+        self._boolean_run(ironpython.NETCORE)
+
+    def _spot_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Annotation.panel/CustomSpotElevation.pushbutton"))
+        result, details = self._run(runtime, SPOT_SCRIPT, {"lib": str(self.lib), "support": str(REPO / "tests" / "support"), "tool": str(tool)})
+        found = json.loads(result["text"].encode("ascii").decode("unicode_escape"))
+        self.assertEqual((found["what"], found["suggested"]), ({"family": "Decke 東", "type": "Tür", "category": "OST_Ceilings", "words": "Ceilings: Tür"}, ["FINISH CEILING", "SOFFIT"]), details)
+        self.assertEqual((found["label"], found["type"], found["again"], found["height"]), ("T.O. MÖBEL 東", "T.O. MÖBEL 東", True, 3.0), details)
+        self.assertEqual((found["notes"], found["others"], found["events"]), (["The type T.O. MÖBEL 東 is new. It is used again the next time."], [], "commit Custom Spot Elevation"), details)
+        self.assertEqual(found["labels"], ["BAR", "COUNTER", "MÖBEL 東", "SOFFIT"], details)
+        self.assertRegex(found["wrong"], '"prefixes", a list', details)
+
+    def test_custom_spot_elevation_on_netfx(self) -> None:
+        self._spot_run(ironpython.NETFX)
+
+    def test_custom_spot_elevation_on_netcore(self) -> None:
+        self._spot_run(ironpython.NETCORE)
+
     def _compat_run(self, runtime: str) -> None:
         self._engine(runtime)
         self._prepare_workspace()
@@ -2022,6 +2382,38 @@ class IronPythonWebHostTests(unittest.TestCase):
 
     def test_a_category_in_revit_2022_on_netcore(self) -> None:
         self._compat_run(ironpython.NETCORE)
+
+    def _standards_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        result, details = self._run(runtime, STANDARDS_SCRIPT, {"lib": str(self.lib)})
+        self.assertEqual((result["same"], result["own"], result["slab"], result["why"].encode("ascii").decode("unicode_escape")), (True, ["finish_name"], "{floor} TOS", "Revit doesn't allow this in a name: |"), details)
+        self.assertEqual(json.loads(result["text"].encode("ascii").decode("unicode_escape"))["levels"], {"finish_name": "{floor} Fu\u00dfboden \u5b8c"}, details)
+
+    def test_names_for_levels_on_netfx(self) -> None:
+        self._standards_run(ironpython.NETFX)
+
+    def test_names_for_levels_on_netcore(self) -> None:
+        self._standards_run(ironpython.NETCORE)
+
+    def _levels_run(self, runtime: str) -> None:
+        self._engine(runtime)
+        self._prepare_workspace()
+        tool = next(self.workspace.glob("extensions/*.extension/*.tab/Levels.panel/LevelPair.pushbutton"))
+        result, details = self._run(runtime, LEVELS_SCRIPT, {"lib": str(self.lib), "tool": str(tool)})
+        here: dict = {}
+        exec(LEVELS_WORK, here)
+        said = here["level_work"](*_level_modules(tool))
+        found = result["said"].encode("ascii").decode("unicode_escape").split("\n")
+        self.assertEqual(len(found), len(said))
+        self.assertEqual([pair for pair in zip(found, said) if pair[0] != pair[1]][:5], [])
+        self.assertGreater(len(said), 1500)
+
+    def test_levels_on_netfx(self) -> None:
+        self._levels_run(ironpython.NETFX)
+
+    def test_levels_on_netcore(self) -> None:
+        self._levels_run(ironpython.NETCORE)
 
     def _legend_run(self, runtime: str) -> None:
         self._engine(runtime)

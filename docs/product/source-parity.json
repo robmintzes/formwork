@@ -1915,6 +1915,660 @@
           "note": "Not taken: no program of somebody else's is shipped (ADR 0005)."
         }
       ]
+    },
+    {
+      "id": "R31",
+      "title": "Align Scope Box and Align Section Box",
+      "commit": "59d4294a00abc9bcef94b193bee0c85322c6af7f",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignScopeBox.pushbutton",
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignSectionBox.pushbutton",
+        "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_align"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignScopeBox.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/align_boxes/scope-doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignScopeBox.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/align_boxes.py",
+            "formwork_engine/templates/align_boxes/scope-spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignScopeBox.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/align_boxes.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignScopeBox.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/align_boxes.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignScopeBox.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/align_boxes/scope.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignSectionBox.pushbutton/LICENSE.material-symbols.txt",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: it belongs to the icon of the source."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignSectionBox.pushbutton/NOTICE.material-symbols.txt",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: it belongs to the icon of the source."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignSectionBox.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/align_boxes/section-doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignSectionBox.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/align_boxes.py",
+            "formwork_engine/templates/align_boxes/section-spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignSectionBox.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/align_boxes.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignSectionBox.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/align_boxes.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignSectionBox.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/align_boxes/section.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_align/__init__.py",
+          "targets": [
+            "formwork_engine/templates/align_boxes/reference.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_align/core.py",
+          "targets": [
+            "formwork_engine/templates/align_boxes/angles.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_align/revit.py",
+          "targets": [
+            "formwork_engine/templates/align_boxes/reference.py.tmpl"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "R32",
+      "title": "3D by Selection",
+      "commit": "bcaee468d7272f648b5eba4f0c9ec17fa614f541",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromSelection.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromSelection.pushbutton/Selection3DWindow.xaml",
+          "targets": [
+            "formwork_engine/templates/selection_3d/tool.html.tmpl",
+            "formwork_engine/templates/selection_3d/tool.css.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromSelection.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/selection_3d.py",
+            "formwork_engine/templates/selection_3d/spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromSelection.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/selection_3d.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromSelection.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/selection_3d.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromSelection.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/selection_3d/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromSelection.pushbutton/selection3d_core.py",
+          "targets": [
+            "formwork_engine/templates/selection_3d/rules.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromSelection.pushbutton/selection3d_dialog.py",
+          "targets": [
+            "formwork_engine/templates/selection_3d/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/create_view.stack/fromSelection.pushbutton/selection3d_revit.py",
+          "targets": [
+            "formwork_engine/templates/selection_3d/reader.py.tmpl",
+            "formwork_engine/templates/selection_3d/writer.py.tmpl"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "R33",
+      "title": "Curve Boolean",
+      "commit": "59d4294a00abc9bcef94b193bee0c85322c6af7f",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/BooleanWindow.xaml",
+          "targets": [
+            "formwork_engine/templates/curve_boolean/tool.html.tmpl",
+            "formwork_engine/templates/curve_boolean/tool.css.tmpl",
+            "formwork_engine/templates/curve_boolean/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/CanvasPicker.xaml",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: picking and drawing in Revit's own view."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/appearance_geometry.py",
+          "targets": [
+            "formwork_engine/templates/curve_boolean/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/boolean_geometry.py",
+          "targets": [
+            "formwork_engine/templates/curve_boolean/regions.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/boolean_preview.py",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: picking and drawing in Revit's own view."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/boolean_window.py",
+          "targets": [
+            "formwork_engine/templates/curve_boolean/script.py.tmpl",
+            "formwork_engine/templates/curve_boolean/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/curve_boolean.py",
+            "formwork_engine/templates/curve_boolean/spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/canvas_drawing.py",
+          "targets": [
+            "formwork_engine/templates/curve_boolean/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/canvas_picker.py",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: picking and drawing in Revit's own view."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/fill_hover.py",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: picking and drawing in Revit's own view."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/curve_boolean.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/curve_boolean.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/offset_geometry.py",
+          "targets": [
+            "formwork_engine/templates/curve_boolean/offsets.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/preview_geometry.py",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: picking and drawing in Revit's own view."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/revit_adapter.py",
+          "targets": [
+            "formwork_engine/templates/curve_boolean/curves.py.tmpl",
+            "formwork_engine/templates/curve_boolean/writer.py.tmpl",
+            "formwork_engine/templates/curve_boolean/plan.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/revit_appearance.py",
+          "targets": [
+            "formwork_engine/templates/curve_boolean/curves.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/curve_boolean/script.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Elements.panel/geometry.stack/Curve Boolean.pushbutton/viewport_geometry.py",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: picking and drawing in Revit's own view."
+        }
+      ]
+    },
+    {
+      "id": "R34",
+      "title": "Custom Spot Elevation",
+      "commit": "59d4294a00abc9bcef94b193bee0c85322c6af7f",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/AutoSpotDialog.xaml",
+          "targets": [
+            "formwork_engine/templates/spot_elevation/tool.html.tmpl",
+            "formwork_engine/templates/spot_elevation/tool.css.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/spot_elevation/doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/auto_spot_dialog.py",
+          "targets": [
+            "formwork_engine/templates/spot_elevation/script.py.tmpl",
+            "formwork_engine/templates/spot_elevation/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/auto_spot_model.py",
+          "targets": [
+            "formwork_engine/templates/spot_elevation/words.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/auto_spot_rules.json",
+          "targets": [
+            "formwork_engine/templates/spot_elevation/labels.json.tmpl"
+          ],
+          "note": "Without its notes on where the labels come from."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/auto_spot_rules.py",
+          "targets": [
+            "formwork_engine/templates/spot_elevation/words.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/spot_elevation.py",
+            "formwork_engine/templates/spot_elevation/spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/spot_elevation.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/spot_elevation.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/spot_elevation/script.py.tmpl",
+            "formwork_engine/templates/spot_elevation/reader.py.tmpl",
+            "formwork_engine/templates/spot_elevation/symbols.py.tmpl",
+            "formwork_engine/templates/spot_elevation/writer.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/spot_core.py",
+          "targets": [
+            "formwork_engine/templates/spot_elevation/words.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Annotation.panel/annotation.stack/PlaceSpotElevation.pushbutton/spot_references.py",
+          "targets": [
+            "formwork_engine/templates/spot_elevation/reader.py.tmpl"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "R35",
+      "title": "Level Pair, Add Finish Levels and Add Slab Levels",
+      "commit": "59d4294a00abc9bcef94b193bee0c85322c6af7f",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_levels",
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/DuoLevel.pushbutton",
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/FFL-Level.pushbutton",
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/TOS-Level.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/DuoLevel.pushbutton/DuoLevel.xaml",
+          "targets": [
+            "formwork_engine/templates/level_tools/tool.html.tmpl",
+            "formwork_engine/templates/level_tools/tool.css.tmpl",
+            "formwork_engine/templates/level_tools/tool.js.tmpl"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/DuoLevel.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/level_tools/pair-doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/DuoLevel.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/level_tools.py",
+            "formwork_engine/templates/level_tools/pair-spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/DuoLevel.pushbutton/duo_model.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/plan.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/DuoLevel.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/level_tools.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/DuoLevel.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/level_tools.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/DuoLevel.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/window.py.tmpl",
+            "formwork_engine/templates/level_tools/writer.py.tmpl",
+            "formwork_engine/templates/level_tools/pair.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/FFL-Level.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/level_tools/finish-doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/FFL-Level.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/level_tools.py",
+            "formwork_engine/templates/level_tools/finish-spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/FFL-Level.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/level_tools.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/FFL-Level.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/level_tools.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/FFL-Level.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/finish.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/TOS-Level.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/level_tools/slab-doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/TOS-Level.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/level_tools.py",
+            "formwork_engine/templates/level_tools/slab-spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/TOS-Level.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/level_tools.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/TOS-Level.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/level_tools.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Grids & Levels.panel/levels.stack/TOS-Level.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/slab.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_levels/__init__.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/window.py.tmpl"
+          ],
+          "note": "Nothing in it."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_levels/adopt_flow.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/window.py.tmpl",
+            "formwork_engine/templates/level_tools/writer.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_levels/borrow.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/writer.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_levels/naming.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/names.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_levels/pick_source.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/window.py.tmpl"
+          ],
+          "note": "Written anew: Esc goes on to the linked models, as in the other tools."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_levels/planning.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/plan.py.tmpl",
+            "formwork_engine/templates/level_tools/names.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_levels/report.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/window.py.tmpl",
+            "formwork_engine/templates/level_tools/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_levels/revit_ops.py",
+          "targets": [
+            "formwork_engine/templates/level_tools/reader.py.tmpl",
+            "formwork_engine/templates/level_tools/writer.py.tmpl"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "R36",
+      "title": "Show Own Grids & Levels Only",
+      "commit": "59d4294a00abc9bcef94b193bee0c85322c6af7f",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton/LICENSE.material-symbols.txt",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: the icon is drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton/NOTICE.material-symbols.txt",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: the icon is drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/own_grids/doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton/RgdtShowGridsLevelsWindow.xaml",
+          "targets": [
+            "formwork_engine/templates/own_grids/tool.html.tmpl",
+            "formwork_engine/templates/own_grids/tool.css.tmpl",
+            "formwork_engine/templates/own_grids/tool.js.tmpl"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/own_grids.py",
+            "formwork_engine/templates/own_grids/spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton/cleanup_dialog.py",
+          "targets": [
+            "formwork_engine/templates/own_grids/script.py.tmpl",
+            "formwork_engine/templates/own_grids/tool.js.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/own_grids.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/own_grids.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/Graphics.panel/Show RG Grids & Levels Only.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/own_grids/script.py.tmpl",
+            "formwork_engine/templates/own_grids/reader.py.tmpl",
+            "formwork_engine/templates/own_grids/writer.py.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }

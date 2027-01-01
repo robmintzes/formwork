@@ -1,0 +1,156 @@
+# -*- coding: utf-8 -*-
+"""3D by Selection: names, words and the size of the box, without Revit.
+
+Points are (x, y, z) in feet, and a box is (its lowest corner, its highest corner). What was picked is described by ``items``: [{"room": whether it is one, "number", "name", "category", "link": the title of the
+linked model it is in, or ""}].
+"""
+from __future__ import absolute_import, division, print_function
+import math
+import re
+
+from {{ package }}.words import counted
+
+__author__ = {{ author_literal }}
+
+LEAST = 0.25                    # feet that a box measures at least, so that something flat gets one, too
+OFFSETS = 2.0, 600 / 304.8      # feet around the selection, at first: in a project in feet, and in a metric one
+FORBIDDEN = re.compile(r"[\\:{}\[\]|;<>?`~]+")          # what Revit takes in no name
+LONGEST_PAIR = 56               # letters up to which two rooms are both named
+MOST_PROJECTS = 200
+
+try:
+    TEXT, NUMBER = (str, unicode), (int, long, float)       # noqa: F821 - IronPython 2.7
+except NameError:
+    TEXT, NUMBER = (str,), (int, float)
+
+
+# -- the box -------------------------------------------------------------------------------------------
+
+def corners(low, high):
+    return [(x, y, z) for x in (low[0], high[0]) for y in (low[1], high[1]) for z in (low[2], high[2])]
+
+
+def around(points):
+    """The box around points, or None when there are none."""
+    axes = list(zip(*points))
+    return (tuple(min(axis) for axis in axes), tuple(max(axis) for axis in axes)) if axes else None
+
+
+def grown(box, offset):
+    """A box that is larger by ``offset`` on all sides, and nowhere flat."""
+    low, high = [], []
+    for start, end in zip(*box):
+        more = max(offset, (LEAST - (end - start)) / 2)
+        low.append(start - more)
+        high.append(end + more)
+    return tuple(low), tuple(high)
+
+
+def is_offset(feet):
+    return feet is not None and feet >= 0 and not math.isinf(feet)          # NaN is not >= 0
+
+
+# -- words ---------------------------------------------------------------------------------------------
+
+def _clean(text):
+    return " ".join(FORBIDDEN.sub(u" ", text or u"").split())
+
+
+def room_name(item):
+    """Such as "101 Lobby". Some offices write the number into the name, too: then it isn't said twice."""
+    number, name = _clean(item["number"]), _clean(item["name"])
+    return name if name.lower().startswith(number.lower() + " ") else u" ".join([each for each in (number, name) if each]) or u"Room"
+
+
+def what(items):
+    """What was picked, in a few words."""
+    links = [item["link"] for item in items if item["link"]]
+    if len(items) == 1:
+        item = items[0]
+        name = u"Room {}".format(room_name(item)) if item["room"] else u": ".join([each for each in (item["category"], item["name"]) if each]) or u"One element"
+        return u"{} in {}".format(name, item["link"]) if item["link"] else name
+    text = counted(len(items), "room" if all(item["room"] for item in items) else "element")
+    if not links:
+        return text
+    where = links[0] if len(set(links)) == 1 else u"linked models"
+    return u"{} in {}".format(text, where) if len(links) == len(items) else u"{}, {} of them in {}".format(text, len(links), where)
+
+
+def left_out(number):
+    """What there is to say about what was picked and can't be shown in 3D."""
+    return u"" if not number else u"One more has no shape in 3D, so it is left out." if number == 1 else u"{} more have no shape in 3D, so they are left out.".format(number)
+
+
+def suggested(items, user, taken):
+    """A name for the view that no view has. ``taken`` are the names of the project's views, in small letters. Rooms give theirs, and anything else goes by who makes it, as in "3D - Kim - 01"."""
+    if all(item["room"] for item in items):
+        names = [room_name(item) for item in items]
+        name = u"3D - " + u" & ".join(names[:2])
+        if len(names) > 2 or len(name) > LONGEST_PAIR and len(names) == 2:
+            name = u"3D - {} + {}".format(names[0], counted(len(names) - 1, "Room"))
+        found, number = name, 1
+        while found.lower() in taken:
+            number += 1
+            found = u"{} ({})".format(name, number)
+        return found
+    number = 1
+    while True:
+        found = u"3D - {} - {:02d}".format(_clean(user) or u"Selection", number)
+        if found.lower() not in taken:
+            return found
+        number += 1
+
+
+def problem_of_name(name, taken, is_valid):
+    """Why a view can't have a name, in a sentence, or ""."""
+    if not name:
+        return u"Enter a name for the view."
+    if not is_valid(name):
+        return u"Revit names can't have any of these: \\ : { } [ ] | ; < > ? ` ~"
+    return u"There is a view with this name already." if name.lower() in taken else u""
+
+
+# -- places in the Project Browser -----------------------------------------------------------------------
+
+def places(views):
+    """[{"key", "name", "view": id of a view that is there, "type"}]: where the project's 3D views are, by name. ``views`` are [{"id", "path": [names of folders], "type": id, "type_name"}]. Those of one folder and
+    of one type are one place, and the type is only named where a folder has more of them."""
+    found, types = {}, {}
+    for view in views:
+        path = tuple(view["path"])
+        types.setdefault(path, set()).add(view["type"])
+        found.setdefault((path, view["type"]), []).append(view)
+    made = []
+    for (path, kind), there in found.items():
+        folder, type_name = u" / ".join([u'"{}"'.format(each) if u" / " in each else each for each in path]), there[0]["type_name"]
+        name = folder if len(types[path]) == 1 and folder else u"{} ({})".format(folder, type_name) if folder else type_name
+        made.append({"key": u"\n".join(path + (type_name,)), "name": name, "view": there[0]["id"], "type": kind, "of": len(there)})       # a folder's name can have a "/" in it
+    return sorted(made, key=lambda place: (place["name"].lower(), place["key"]))
+
+
+def first_place(found, kept):
+    """The key of the place to begin with: the one of the last time in this project, or else the one with the most views."""
+    keys = [place["key"] for place in found]
+    return kept if kept in keys else max(found, key=lambda place: place["of"])["key"] if found else u""
+
+
+# -- what is remembered ----------------------------------------------------------------------------------
+
+def _projects(kept):
+    entries = kept.get("projects")
+    return [each for each in (entries if isinstance(entries, list) else []) if isinstance(each, list) and len(each) == 2 and all(isinstance(text, TEXT) for text in each)]
+
+
+def kept_for(kept, project):
+    """(the key of the place that was chosen last in a project, or "", the last offset in feet, or None)"""
+    offset = kept.get("offset")
+    offset = float(offset) if isinstance(offset, NUMBER) and not isinstance(offset, bool) and is_offset(offset) else None
+    return dict(_projects(kept)).get(project, u""), offset
+
+
+def with_kept(kept, project, place, offset, fits):
+    """What to remember now. The projects that were used longest ago are forgotten when there are too many, or when it doesn't ``fits`` anymore."""
+    entries = [each for each in _projects(kept) if each[0] != project][1 - MOST_PROJECTS:] + ([[project, place]] if project else [])
+    while len(entries) > 1 and not fits({"projects": entries, "offset": offset}):
+        entries = entries[1:]
+    return {"projects": entries, "offset": offset}

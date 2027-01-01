@@ -237,3 +237,47 @@ firm's **Output** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. 
 `extensions/<extension>.extension/<tab>.tab/Output.panel/SheetExport.pushbutton`. It exports sheets to PDF, DWG or both and combines
 the PDFs. It changes nothing in the project. Medium risk, because it replaces files of the same name in the folder that the user
 chooses. The old ones move to `_Export Reports` and are never deleted; live Revit verification is required before production use.
+
+## Generated tool registration: Align Scope Box and Align Section Box
+
+The opt-in `align-scope-box` and `align-section-box` surfaces register `align-scope-box` (Medium risk) and `align-section-box` (Low risk;
+both PushButtons, views, sandbox) in the generated firm's **Views** panel. They require `web-host`, `ui-kit` and `pyrevit-sample`. Their source templates
+are `formwork_engine/templates/align_boxes/`; the generated bundles are `AlignScopeBox.pushbutton` and `AlignSectionBox.pushbutton` in
+`extensions/<extension>.extension/<tab>.tab/Views.panel`. They turn a box in plan until it is in line with what the user clicks, in a
+single undoable step; live Revit verification is required before production use.
+
+## Generated tool registration: 3D by Selection
+
+The opt-in `3d-by-selection` surface registers `3d-by-selection` (PushButton, views, Low risk, sandbox) in the generated firm's **Views**
+panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are `formwork_engine/templates/selection_3d/`; the
+generated bundle is `ThreeDBySelection.pushbutton` in `extensions/<extension>.extension/<tab>.tab/Views.panel`. It makes one 3D view with
+a section box in a single undoable step; live Revit verification is required before production use.
+
+## Generated tool registration: Curve Boolean
+
+The opt-in `curve-boolean` surface registers `curve-boolean` (PushButton, elements, Medium risk, sandbox) in the generated firm's
+**Elements** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are
+`formwork_engine/templates/curve_boolean/`; the generated bundle is `CurveBoolean.pushbutton` in
+`extensions/<extension>.extension/<tab>.tab/Elements.panel`. It makes lines or regions in a single undoable step, and deletes the selected
+curves only when asked to; live Revit verification is required before production use.
+
+## Generated tool registration: Custom Spot Elevation
+
+The opt-in `custom-spot-elevation` surface registers `custom-spot-elevation` (PushButton, annotation, Medium risk, sandbox) in the
+generated firm's **Annotation** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are
+`formwork_engine/templates/spot_elevation/`; the generated bundle is `CustomSpotElevation.pushbutton` in
+`extensions/<extension>.extension/<tab>.tab/Annotation.panel`. It makes one spot elevation, and adds a label to the family of its symbol
+when the user chose one that isn't there; live Revit verification is required before production use.
+
+## Generated tool registration: Level Pair, Add Finish Levels and Add Slab Levels
+
+The opt-in `level-pair`, `add-finish-levels` and `add-slab-levels` surfaces register `level-pair` (Level Pair), `add-finish-levels` (Add Finish Levels) and `add-slab-levels` (Add Slab Levels; all three PushButtons, levels, Medium risk, sandbox)
+in the generated firm's **Levels** panel. They require `web-host`, `ui-kit` and `pyrevit-sample`. Their source templates are `formwork_engine/templates/level_tools/`; the generated bundles are `LevelPair.pushbutton`,
+`AddFinishLevels.pushbutton` and `AddSlabLevels.pushbutton` in `extensions/<extension>.extension/<tab>.tab/Levels.panel`. They make and rename levels in a single undoable step, and never move one that is there. Names come from
+`revit_standards` in `firm.json`, or from the project; live Revit verification is required before production use.
+
+## Generated tool registration: Show Own Grids & Levels Only
+
+The opt-in `own-grids-levels` surface registers `own-grids-levels` (Show *short name* Grids & Levels Only, PushButton, levels, Medium risk, sandbox) in the generated firm's **Levels** panel. It requires `web-host`, `ui-kit` and
+`pyrevit-sample`. Its source templates are `formwork_engine/templates/own_grids/`; its generated bundle is `extensions/<extension>.extension/<tab>.tab/Levels.panel/OwnGridsLevels.pushbutton`. It makes or changes one view filter and has the
+chosen view templates hide with it. When asked to, it makes a workset and moves the project's grids and levels there. All of it is one undoable step; live Revit verification is required before production use.

@@ -1,0 +1,106 @@
+# -*- coding: utf-8 -*-
+"""Align Scope Box: turn a scope box in plan until it is in line with a wall, a grid, a line, an edge or a face, also one in a linked model.
+
+Generated, managed file. The box turns about its center, by the smallest angle. After Align Scope Box by Rockwell Group Design Technology.
+"""
+from __future__ import absolute_import, print_function
+import math
+
+from Autodesk.Revit.DB import BuiltInCategory, ElementTransformUtils, Line, Options, XYZ
+from Autodesk.Revit.Exceptions import OperationCanceledException
+from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
+from pyrevit import forms, revit
+from {{ package }}.changes import Refused, edited_by_another, in_one_step, in_transaction, refused
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+from {{ ui_package }}.selection_guide import SelectionGuide
+import {{ ns }}_align_angles as angles
+import {{ ns }}_align_reference as references
+
+__author__ = {{ author_literal }}
+__title__ = "Align Scope Box"
+TITLE = "Align Scope Box"
+NONE_HERE = "This view shows no scope boxes. Open a floor plan, and check Scope Boxes in Visibility/Graphics, under Annotation Categories."
+
+
+class ScopeBoxes(ISelectionFilter):
+    def __init__(self, boxes):
+        self.keys = set(eid_int(box.Id) for box in boxes)
+
+    def AllowElement(self, element):
+        return eid_int(element.Id) in self.keys
+
+    def AllowReference(self, reference, point):
+        return False
+
+
+def edges_of(box):
+    """[(one end, the other end)] of a scope box's edges. The box around it doesn't tell how it lies: that is always square to the project."""
+    lines = [line for line in box.get_Geometry(Options()) or [] if isinstance(line, Line)]
+    return [tuple((point.X, point.Y, point.Z) for point in (line.GetEndPoint(0), line.GetEndPoint(1))) for line in lines]
+
+
+def side_of(box):
+    """The direction in plan of its longest side."""
+    return angles.between(*max(edges_of(box), key=lambda edge: math.hypot(edge[1][0] - edge[0][0], edge[1][1] - edge[0][1])))
+
+
+def corners_of(box):
+    return [end for edge in edges_of(box) for end in edge]
+
+
+def align(doc, box, reference):
+    """Turn a scope box. Returns what Revit warns of: [sentence]. Raises Refused with a sentence when the box stays as it is."""
+    if not edges_of(box):
+        raise Refused(u"Revit doesn't say how {} lies.".format(box.Name))
+    angle, center = angles.turn(side_of(box), reference.direction), angles.middle(corners_of(box))
+    log(u"Align Scope Box: {} by {:.4f} degrees, to {}", box.Name, math.degrees(angle), reference.name)
+    if angles.is_aligned(angle):
+        raise Refused(u"{} is in line with {} already.".format(box.Name, reference.name))
+    if box.Pinned:
+        raise Refused(u"{} is pinned. Unpin it first.".format(box.Name))
+    if edited_by_another(doc, box):
+        raise Refused(u"Somebody else is editing {}. When they have synchronized, try again.".format(box.Name))
+    goal, warnings = angles.turned(corners_of(box), center, angle), []
+
+    def work():
+        axis = Line.CreateBound(XYZ(*center), XYZ(center[0], center[1], center[2] + 1))
+        _, why = refused(lambda: ElementTransformUtils.RotateElement(doc, box.Id, axis, angle))
+        if why:
+            raise Refused(u"Revit can't turn {}: {}".format(box.Name, why))
+
+    def all_of_it():
+        in_transaction(doc, TITLE, work, warnings)
+        # Looked at after the commit, because an add-in can still change it then. The corners say little about a very small turn.
+        if not angles.are_same(corners_of(box), goal) or not angles.is_aligned(angles.turn(side_of(box), reference.direction), angles.KEPT):
+            raise Refused(u"Revit didn't turn {} the way it should, so it stays as it was.".format(box.Name))
+    in_one_step(doc, TITLE, all_of_it)
+    return warnings
+
+
+def main():
+    doc, uidoc = revit.doc, revit.uidoc
+    if doc is None or uidoc is None or doc.IsFamilyDocument:
+        forms.alert("Open a project first. This tool turns the scope boxes of a project.", title=TITLE)
+        return
+    boxes = references.in_view(doc, lambda all_of_it: all_of_it.OfCategory(BuiltInCategory.OST_VolumeOfInterest).WhereElementIsNotElementType())
+    if not boxes:
+        forms.alert(NONE_HERE, title=TITLE)
+        return
+    try:
+        with SelectionGuide(TITLE, steps=2, uidoc=uidoc) as guide:
+            reference = references.pick(guide, uidoc)
+            prompt = u"Click the scope box to bring in line with {}".format(reference.name)
+            guide.step(2, prompt, hint="Esc to cancel")
+            box = doc.GetElement(references.picked(lambda: uidoc.Selection.PickObject(ObjectType.Element, ScopeBoxes(boxes), prompt)).ElementId)
+        warnings = align(doc, box, reference)
+        if warnings:
+            forms.alert(u"\n\n".join([u"{} is in line with {}. Revit says about that:".format(box.Name, reference.name)] + warnings), title=TITLE)
+    except OperationCanceledException:
+        return
+    except (Refused, angles.NoDirection) as reason:
+        forms.alert(u"{}".format(reason), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()

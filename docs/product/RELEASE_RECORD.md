@@ -1212,9 +1212,135 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Verification:** `tests/test_sheet_export_combine.py`, `tests/test_sheet_export_names.py`; `tests/test_sheet_export_run.py` on a stand-in for Revit that writes real PDFs; `tests/test_sheet_export_page.py`; its Python on
   pyRevit's IronPython on both .NET runtimes, with the real file system. **The port has not been run in Revit.**
 
+## R31 - Align Scope Box and Align Section Box (2026-12-30)
+
+- **Authorization:** Rob, 2026-12-30. MIT: no third-party code in it.
+- **Source checkout:** `design-technology`, commit `59d4294a00abc9bcef94b193bee0c85322c6af7f`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R31). SHA-256:
+  - `AlignScopeBox.pushbutton/script.py`: `8555403f9265784333fbb693cbc192d40d1d9451b574ac25c49da90e65941b89`
+  - `AlignSectionBox.pushbutton/script.py`: `d1011766c4279d8fae28781b069a2a535a47b61040f5840c4a7cf4bfc7a0f5e4`
+  - `rg_align/core.py`: `1bb23d080b1b016c167ca9bedc40906a0fef6dbec956d6bcd87c9f8bcfbf7061`
+  - `rg_align/revit.py`: `2a3769e3fdba78ea98c32e644130707ae65a2f51a5b2ab76f28405a93b67b67c`
+- **Kept:** one click on a line, an edge or a face, Esc to go on to the links, one selected element without a click; curves by the line between their ends; the smallest turn, about the center; a reason for whatever has no direction in plan;
+  an edge of a family is read as it lies in the family and in the model, and the click decides which it is.
+- **Written anew:** the guide on the screen and the transactions are the kit's.
+- **Changed:** to decide how a family's part lies, all places are tried that its geometry can have, also mirrored, in another family or in a drawing. The click has to be on it, up to its end, and in a plan its height
+  isn't looked at, because Revit's documentation says that it means nothing. When that gives two answers or none, or when there are too many places to look at all of them, the tool asks for another click; the source takes
+  the nearest. A reference plane counts by how it stands.
+- **Changed around that:** a pinned scope box, one that somebody else is editing, a section box that follows a scope box, and a view that shows no scope boxes are said. The corners of the box are compared with where they
+  should be, also after Revit has committed, and all is taken back when they aren't there. What Revit warns of is shown. Both tools say when the box is in line already; the source did for the section box only. The log of all
+  clicks is not taken.
+- **Verification:** `tests/test_align_boxes.py` on a stand-in for Revit; the Python on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
+
+## R32 - 3D by Selection (2026-12-30)
+
+- **Authorization:** Rob, 2026-12-30. MIT: no third-party code in it, and nothing from 3D by Workset and 3D by Scope Box, which are under the GPL (ADR 0011).
+- **Source checkout:** `design-technology`, commit `bcaee468d7272f648b5eba4f0c9ec17fa614f541`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R32). SHA-256:
+  - `script.py`: `ef6739bc4e040c539cdc2fbb700991b83517e9b78e4c861e6146acae7f52d85f`
+  - `selection3d_core.py`: `ec963af33d6e03eb4823cde0d586f60156e3aa055273ee20df6717aa15b589a4`
+  - `selection3d_revit.py`: `527b2e7db1e348fe70bb70454433133a98e7cb4cb604784366efdee96cbee1bb`
+- **Kept:** what is selected already, or a selection with Esc to go on to the links; adding more from the window; the names that rooms and users give; the offset in the project's units; a box that is nowhere flat; how high a room
+  really is; no view template; the view opens, with all of it in sight.
+- **Changed, for other firms:** the source has two purposes, Working and Coordination, which stand for two values of two of Rockwell's browser parameters and for words in the names of view types. The port reads the folders that
+  the project's own 3D views are in, and makes the new view like the ones there. It needs no settings.
+- **Changed:** grids, levels, tags and lines on a view are left out. In the source, a grid in the selection makes the box as large as the building. A tag or a line without a shape in 3D isn't given the flat box that it has in the
+  open view.
+- **Verification:** `tests/test_selection_3d.py` on a stand-in for Revit; `tests/test_selection_3d_page.py`; its Python on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
+
+## R33 - Curve Boolean (2026-12-30)
+
+- **Authorization:** Rob, 2026-12-30. MIT: no third-party code in it.
+- **Source checkout:** `design-technology`, commit `59d4294a00abc9bcef94b193bee0c85322c6af7f`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R33). SHA-256:
+  - `script.py`: `630cd35d8dcde9fb5d040be58388cc47e84b7733107ffb3de39434b3a6a0ef7a`
+  - `boolean_geometry.py`: `3e323a44bd69dbe3c5c306dfe5837dd61a7644eab65a564f1edc0942966f073e`
+  - `offset_geometry.py`: `0eddf35496aa300e73a2ded64b70adb6e4645f183e49a5073241b194c5136d5d`
+  - `revit_adapter.py`: `7d59e2ce564ee8810d64ca7334a02c507c7ce9aec5ca7dc7dc0b2a9175a43ee6`
+- **Kept, and repaired where reviews and tests found it wrong:** the geometry that finds the regions and follows their edges. Lines, arcs and ellipses stay exact. In the source, a side and the round corner after it are taken for two curves that touch
+  "ambiguously" at most angles (262 of 400 random drawings with round corners and waves were refused; none is now); two outlines that nearly touch become each other's holes; a line between an outline and a hole is drawn twice; a line that begins far
+  away can miss a small circle; and pieces stay cut where another curve has met them.
+- **Kept:** up to 200 curves of one kind on one plane; regions that are taken in and out by a click; lines, filled regions and masking regions; a type for all regions and others for single ones; combining; an offset by Revit; the line around
+  regions; deleting the selected curves when asked to, and never anything that hangs on them.
+- **Not taken:** picking regions in Revit's own view, and the preview that is drawn there with DirectContext3D. The window has a drawing that is panned and zoomed instead. A fill is shown by its color and not by its pattern.
+- **Written anew:** new lines are drawn by the kit, as in Segment Slicer, so that they also take over worksets, reference settings and family parameters.
+- **Changed:** Revit's warnings are shown, and only errors take the result back. The source took everything back at any warning but the one about overlapping lines. An offset so large that a small shape comes out turned around is refused.
+  When curves change in Revit while the window is open, their regions are shown again; the source asked to start over. What was chosen is remembered. An offset is matched with the original edge by edge. The result is looked at
+  once Revit has saved it, and taken back when it isn't what was shown.
+- **Verification:** `tests/test_curve_boolean.py`, also with random drawings that are measured by throwing darts, on a stand-in for Revit; `tests/test_curve_boolean_page.py`; its Python on pyRevit's IronPython on both .NET runtimes. **The
+  port has not been run in Revit.**
+
+## R34 - Custom Spot Elevation (2026-12-30)
+
+- **Authorization:** Rob, 2026-12-30. MIT: no third-party code in it.
+- **Source checkout:** `design-technology`, commit `59d4294a00abc9bcef94b193bee0c85322c6af7f`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R34). SHA-256:
+  - `script.py`: `7338b0997fb2592d94fe17bd6b6cd39834ff4136375833365697b8c8c74f9f92`
+  - `auto_spot_model.py`: `9337350046bf797edb847e9cd5b24308ff02a2b4e9deb7639690753426dc0f6a`
+  - `auto_spot_rules.py`: `a40a2e5b65077a4970e63725adb51d7d1039859406969d0143cd23a5c687cc3f`
+  - `spot_core.py`: `e477ea20419ac6aee2076e14b68678625804cee0d06ce0a03867987da28cf2ba`
+  - `spot_references.py`: `47e0cdfd78203669254830d25f2d255451a28897affcf819ae45ce407b7fe25c`
+- **Kept:** only in elevations and sections; two clicks and then one window; labels that fit the family, the type and the category of what was clicked; T.O. and B.O.; a search that takes new labels, too; the level of the element; trying it out before the window opens;
+  other faces and edges near the click when Revit can't measure on the one that was clicked; a label that is level with the point, on a shoulder of 3/8 in; a label that is new is a copy of a text in the symbol's family, with a Yes/No
+  parameter and a type of its own.
+- **Changed, for other firms:** the labels and rules are in `labels.json`, which a workspace replaces. The source's notes on where they come from are left out. It works with every symbol for spot elevations, and
+  says why when no label can be added to one.
+- **Changed:** the window makes the spot elevation while it is open, so that a refusal costs no clicks. The window shows the label and the number as they will be, and says before that a label is new. When the symbol has a label only with a
+  prefix, that prefix is chosen. Revit's warnings are shown. The symbol's family is read, so that a label is what a type shows and not what it is called, and the window says before the press when a symbol takes no new ones. In the
+  source, a spot elevation without a label shows the one that its type has. What Revit refuses without a word, a symbol, an arrowhead or a level, is looked up afterwards. A face or an edge near the click has to be within half an inch in
+  height. Numbers are written as the type writes them.
+- **Verification:** `tests/test_spot_elevation.py` on a stand-in for Revit; `tests/test_spot_elevation_page.py`; its Python on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
+
+## R35 - Level Pair, Add Finish Levels and Add Slab Levels (2026-12-31)
+
+- **Authorization:** Rob, 2026-12-30 ("yes, but we need to figure out how to make these settings so any firm could adapt") and 2026-12-31, for the way they are settings now ([design](specs/revit-standards.md)). MIT: no third-party code in it.
+- **Source checkout:** `design-technology`, commit `59d4294a00abc9bcef94b193bee0c85322c6af7f`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R35). SHA-256:
+  - `DuoLevel.pushbutton/duo_model.py`: `23e0c9ecb77b831e8d974bd6c8ba90a0f547d1d66891d594c9b7126ef87bee89`
+  - `DuoLevel.pushbutton/script.py`: `e590681673b89e1e7f4efa8a63acf0149389d0a8317055826d920f00ad34826b`
+  - `FFL-Level.pushbutton/script.py`: `19ca11f3423958b8eac72dbb1c54e18f57cb04174e4d6e15f02139a6b1a71e55`
+  - `TOS-Level.pushbutton/script.py`: `b288b7cc7a0f2c039d18a4f843be1b8399c63d430737135ad65f87d9f40a764d`
+  - `rg_levels/adopt_flow.py`: `0c9e2c5481f37baa75a76e68f33856eb9e15a2f5ab882de4c871bfdf998f18fb`
+  - `rg_levels/borrow.py`: `7f28a2473f47334342ad00fda2c034e703095341dc3b23846ee4cadfdb4aa02e`
+  - `rg_levels/naming.py`: `92b675f8ed21e2efe4dccee8986f05ac7293176557f91f0f99d86c559b46acda`
+  - `rg_levels/pick_source.py`: `89fddfd12a4c94ee5e5e3632e8dba413c8f48c4d0fc2e269dfb63689652912f3`
+  - `rg_levels/planning.py`: `080c640596cc101e12d4945a9ef1b82d91ba0273541e450441b97fddede3d9df`
+  - `rg_levels/report.py`: `9e91adb83926d711b98e87bb609ebfdbef0f027674aa3058b19258aea77f3cf3`
+  - `rg_levels/revit_ops.py`: `ef8410098efe16c908da0ca3b7e7907bc2748697c6d556fb96756e206191ee21`
+- **Kept:** how names are read, and which level here stands for a linked one; the head by a word in its name; the other level of a floor that is found or made; existing levels that never move; a copy of the linked level that one here
+  monitors, because it has the architect's extents; one step in Undo, in which a floor that fails costs the others nothing; plan views that are named like a level; borrowing before anything is written; Copy/Monitor as the other way.
+- **Changed, for other firms:** names, words for the heads, the global parameter and the workset are the firm's, in `firm.json`, and a project can have its own, in a hidden record. Rockwell's "(HOST WALLS & DOORS)" isn't in Formwork. A project
+  without the global parameter can use another one, have one made, or do with a typed distance.
+- **Changed:** what will happen is in one window before anything is written. In the source, a question comes before it and a report after it. Level Pair and the other two have that window together.
+- **Changed:** a level head that comes along with a level of a linked model is taken out again when no level has it in the end. The source leaves it there, and says so.
+- **Changed:** when a level that was there before isn't where it was in the end, everything is taken back, and not only one floor. That goes for all levels in the project.
+- **Changed:** a level here only stands for a linked one at the same height. Revit says which model a level monitors, and not which level in it. The source also took one with a similar name at another height, and said so.
+- **Changed:** a name that the tool makes has to be one that it can read again, and a floor has one finish level and one slab level: a second one is refused.
+- **Verification:** `tests/test_level_tools_rules.py`; `tests/test_level_tools_run.py` on a stand-in for Revit; `tests/test_level_tools_page.py`; `tests/test_revit_standards.py` for the names; its Python on pyRevit's IronPython on both .NET runtimes.
+  **The port has not been run in Revit.**
+
+## R36 - Show Own Grids & Levels Only (2026-12-31)
+
+- **Authorization:** Rob, 2026-12-30 ("yes, but needs to be able to be adapted for other firms' settings") and 2026-12-31, for the way ([design](specs/revit-standards.md)). MIT: no third-party code in it.
+- **Source checkout:** `design-technology`, commit `59d4294a00abc9bcef94b193bee0c85322c6af7f`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R36). SHA-256:
+  - `cleanup_dialog.py`: `61ec11ce27320d41e92af4631d2b774a595b9e664e7e0dccccc3684fb5c7cbd9`
+  - `script.py`: `55a67fa848cd52d27efe958eeeff553c886b8a41aee0172f32486ba5ca5765d8`
+- **Kept:** grids, levels or both; a workset that is there or a new one, and moving the project's grids and levels to it; a filter that is made or changed; view templates that are chosen from a list.
+- **Changed, for other firms:** the firm's short name is on the button, in the new workset and in the filter. Rockwell's are "RG-Levels and Grids" and "03-COO_Hide Non-RG Levels & Grids". The workset that it begins with is the one from
+  `revit_standards` or the project's own, and the project remembers a new one, so that the level tools put levels there.
+- **Changed:** the window looks into the linked models and says which have a workset of the same name. Revit goes by that name, so their grids would still show. The source doesn't say it. An investigation in design-technology
+  (2026-09-15) found it for rules on text; this filter has a number, as the source's does, so it is the first thing to look at in Revit.
+- **Changed:** the window says when a filter of that name is there, and which views have it, and which view templates leave filters to their views. Those changed nothing without a word in the source.
+- **Changed:** grids and levels move all or not at all, and not when an older view filter would hide them on their new workset. In the source, what couldn't move stayed behind, and was hidden.
+  The window names the views that don't show the workset.
+- **Not taken:** two filters at once, one for grids and one for levels. Run the tool twice: each has a name of its own.
+- **Changed:** each view template is a transaction of its own, and all of it is one step in Undo. What somebody else is editing is found out before.
+- **Verification:** `tests/test_own_grids.py` on a stand-in for Revit; `tests/test_own_grids_page.py`; its Python compiled on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R30, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R36, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

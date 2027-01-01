@@ -63,6 +63,16 @@
     "fictional": true,
     "id": "quillmoor"
   },
+  "revit_standards": {
+    "levels": {
+      "finish_name": "{floor} Finish",
+      "slab_name": "{floor} Slab",
+      "finish_head": "Finish",
+      "slab_head": "Slab",
+      "distance_parameter": "Floor Build-up",
+      "workset": "Quillmoor Levels and Grids"
+    }
+  },
   "schema_version": 1,
   "surfaces": [
     "pyrevit-sample",

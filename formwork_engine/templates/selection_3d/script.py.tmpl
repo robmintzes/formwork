@@ -1,0 +1,236 @@
+# -*- coding: utf-8 -*-
+"""3D by Selection: a new 3D view with a section box around what is selected, also in linked models.
+
+Generated, managed file. The user selects before the window opens, and can add more from it. The view is made while the window is open, and Revit goes to it once the window has closed.
+After 3D by Selection by Rockwell Group Design Technology.
+"""
+from __future__ import absolute_import, print_function
+import os
+
+from pyrevit import DB, forms, revit
+from Autodesk.Revit.Exceptions import InvalidOperationException, OperationCanceledException
+from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
+from {{ package }} import remembered
+from {{ package }}.bridge import expose
+from {{ package }}.changes import Refused
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.log import log
+from {{ package }}.projects import key_of
+from {{ ui_package }}.selection_guide import SelectionGuide
+import {{ ns }}_select3d_reader as reader
+import {{ ns }}_select3d_rules as rules
+import {{ ns }}_select3d_writer as writer
+
+__author__ = {{ author_literal }}
+__title__ = "3D by Selection"
+TITLE = "3D by Selection"
+STORE = "3d-by-selection"
+HERE = os.path.dirname(os.path.abspath(__file__))
+IN_MODEL, IN_LINK = "Select what the 3D view should show", "Select what the 3D view should show, in a linked model"
+PICK_NOWHERE = "Nothing can be picked in this view. Open one that shows the elements, such as a floor plan."
+NO_SHAPE = "Nothing that you selected has a shape in 3D. Select walls, furniture or rooms, for example."
+
+
+# -- picking ---------------------------------------------------------------------------------------------
+
+class InModel(ISelectionFilter):
+    def AllowElement(self, element):
+        return reader.may_show(element)
+
+    def AllowReference(self, reference, point):
+        return False
+
+
+class InLinks(ISelectionFilter):
+    def __init__(self, doc):
+        self.doc = doc
+
+    def AllowElement(self, element):
+        return isinstance(element, DB.RevitLinkInstance)
+
+    def AllowReference(self, reference, point):
+        link = self.doc.GetElement(reference.ElementId)
+        source = link.GetLinkDocument() if isinstance(link, DB.RevitLinkInstance) else None
+        return source is not None and reader.may_show(source.GetElement(reference.LinkedElementId))
+
+
+def pick(uidoc, linked=None):
+    """What the user picks: [references], or [] when they don't want to. ``linked`` says where to pick. When it is None, Esc goes on from the project to the links. Raises InvalidOperationException in a view
+    where nothing can be picked."""
+    doc, links = uidoc.Document, reader.has_links(uidoc.Document)
+
+    def ask(guide, in_links):
+        prompt = IN_LINK if in_links else IN_MODEL
+        guide.step(1, prompt, multi=True, hint="Esc to pick in a linked model" if links and linked is None and not in_links else "Esc to cancel")
+        try:
+            return list(uidoc.Selection.PickObjects(ObjectType.LinkedElement if in_links else ObjectType.Element, InLinks(doc) if in_links else InModel(), prompt))
+        except OperationCanceledException:
+            return []
+    with SelectionGuide(TITLE, steps=1, uidoc=uidoc) as guide:
+        return ask(guide, bool(linked)) or (ask(guide, True) if links and linked is None else [])
+
+
+def selected(uidoc):
+    """What is selected already, as references. Revit 2022 says nothing of what is selected in a link."""
+    if hasattr(uidoc.Selection, "GetReferences"):
+        return list(uidoc.Selection.GetReferences())
+    return [DB.Reference(element) for element in [uidoc.Document.GetElement(key) for key in uidoc.Selection.GetElementIds()] if element is not None]
+
+
+# -- the window --------------------------------------------------------------------------------------------
+
+class SelectionWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True      # Escape closes an open menu first
+
+    def __init__(self, uidoc, picked):
+        self.uidoc, self.doc, self.picked = uidoc, uidoc.Document, picked
+        self.lengths, self.key = reader.Lengths(self.doc), self._key()
+        self.shown = 0                              # how many things the page has told of
+        self.view, self.notes = None, []            # the view that was made, and what there is to say about it
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 560, 640
+        self.MinWidth, self.MinHeight = 390, 480
+
+    def _key(self):
+        try:
+            return key_of(self.doc)
+        except Exception as error:
+            log(u"3D by Selection: nobody can tell where the project is: {}", error)
+            return u""
+
+    def _at_home(self):
+        if not self.doc.IsValidObject:
+            raise ValueError("The project this window was opened from is closed. Close this window, too.")
+        if self.view is not None:
+            raise ValueError("The view is made already.")
+
+    def _selection(self):
+        items, box, without = self.picked.look()
+        self.shown = len(items)
+        name = rules.suggested(items, self.doc.Application.Username, reader.names_of_views(self.doc)) if items else u""
+        return {"what": rules.what(items) if items else u"", "left_out": rules.left_out(without), "name": name}
+
+    @expose
+    def init_data(self):
+        """What the page starts with, and all of it again after something was added:
+        what         what was picked, in a few words
+        left_out     a sentence about what has no shape in 3D, or ""
+        name         a suggestion for the view's name
+        offset       how far the box reaches beyond the selection, as text in the project's units: what it was the last time
+        places       [{"key", "name"}]: the folders of the Project Browser that have 3D views, and with them the views' type. With a single one there is nothing to choose
+        folders      whether they are that. In a project without 3D views they are the types that a view can have
+        place        the key of the one to begin with
+        links        whether a linked model is loaded, in which more can be picked"""
+        self._at_home()
+        kept, offset = rules.kept_for(remembered.read(STORE), self.key)
+        places = reader.places_of(self.doc)
+        return dict(self._selection(), offset=self.lengths.text(self.lengths.first if offset is None else offset), places=[{"key": place["key"], "name": place["name"]} for place in places],
+                    folders=any(place["view"] is not None for place in places), place=rules.first_place(places, kept), links=reader.has_links(self.doc))
+
+    @expose
+    def check(self, name="", offset=""):
+        """{"name", "offset"}: why these can't be, each in a sentence, or ""."""
+        self._at_home()
+        return {"name": rules.problem_of_name(name.strip(), reader.names_of_views(self.doc), DB.NamingUtils.IsValidName),
+                "offset": u"" if self.lengths.read(offset.strip()) is not None else u"Enter a length of 0 or more, such as {}.".format(self.lengths.text(self.lengths.first))}
+
+    @expose
+    def add(self, linked=False):
+        """Hide the window and let the user pick more: {"picked": False} when they don't, or {"picked": True, "what", "left_out", "name"} as in ``init_data``."""
+        self._at_home()
+        with self.step_aside():
+            try:
+                found = pick(self.uidoc, bool(linked))
+            except InvalidOperationException as error:
+                log(u"3D by Selection: picking failed: {}", error)
+                raise ValueError(PICK_NOWHERE)
+        self.picked.add(found)
+        return dict(self._selection(), picked=True) if found else {"picked": False}
+
+    @expose
+    def execute(self, name="", offset="", place=""):
+        """Make the view: {"made": its name}. Then the page closes the window. {"made": "", "why": why Revit didn't, or what is wrong} otherwise, with nothing made."""
+        wrong = self.check(name, offset)
+        found = [each for each in reader.places_of(self.doc) if each["key"] == place]
+        items, box, _ = self.picked.look()
+        why = wrong["name"] or wrong["offset"] or (u"" if items else u"What you selected is no longer in the project.") or (
+            u"" if len(items) >= self.shown else u"Some of what you selected is no longer there. Look at what is left.") or (
+            u"" if found else u"There is no such place in the Project Browser anymore. Choose another one.")
+        if why:
+            return {"made": u"", "why": why}
+        feet = self.lengths.read(offset.strip())
+        try:
+            self.view, self.notes = writer.make(self.doc, TITLE, name.strip(), found[0], rules.grown(box, feet))
+        except Refused as reason:
+            return {"made": u"", "why": u"{}".format(reason)}
+        remembered.write(STORE, rules.with_kept(remembered.read(STORE), self.key, place, feet, remembered.fits))
+        return {"made": self.view.Name}
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("3D by Selection client error: {}", message or "(no message)")
+        if stack:
+            log("3D by Selection client stack: {}", stack)
+        return {"logged": True}
+
+
+# -- the command -------------------------------------------------------------------------------------------
+
+def go_to(uidoc, view):
+    """Open the new view, with all of it in sight. What there is to say when Revit doesn't open it, or nothing."""
+    try:
+        uidoc.ActiveView = view
+    except Exception as error:
+        log(u"3D by Selection: the view isn't opened: {}", error)
+        return [u"Revit didn't open it."]
+    try:
+        for each in uidoc.GetOpenUIViews():
+            if each.ViewId == view.Id:
+                each.ZoomToFit()
+    except Exception as error:
+        log(u"3D by Selection: Revit doesn't zoom: {}", error)
+    return []
+
+
+def main():
+    doc, uidoc = revit.doc, revit.uidoc
+    if doc is None or uidoc is None or doc.IsFamilyDocument:
+        forms.alert("Open a project first. This tool makes 3D views in a project.", title=TITLE)
+        return
+    if doc.IsReadOnly:
+        forms.alert("This project is read-only, so no view can be made in it.", title=TITLE)
+        return
+    if not reader.types_of(doc):
+        forms.alert("This project has no type of 3D view. Transfer one from another project first.", title=TITLE)
+        return
+    picked = reader.Picked(doc)
+    picked.add(selected(uidoc))
+    if not picked.look()[0]:                # nothing, or nothing that a 3D view could show
+        picked = reader.Picked(doc)
+        try:
+            picked.add(pick(uidoc))
+        except InvalidOperationException as error:
+            log(u"3D by Selection: picking failed: {}", error)
+            forms.alert(PICK_NOWHERE, title=TITLE)
+            return
+        if not picked.keys:
+            return
+        if not picked.look()[0]:
+            forms.alert(NO_SHAPE, title=TITLE)
+            return
+    try:
+        window = SelectionWindow(uidoc, picked)
+        window.show()
+    except WebView2HostError as error:
+        forms.alert(u"{}".format(error), title=TITLE)
+        return
+    if window.view is not None:
+        notes = window.notes + go_to(uidoc, window.view)
+        if notes:
+            forms.alert(u"\n\n".join([u"{} is made.".format(window.view.Name)] + notes), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()

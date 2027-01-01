@@ -1,7 +1,7 @@
 # Source parity and tool ports
 
 Merged to `main` on Rob's word: PRs #11, #12, #14 to #29 and #31 to #34 on 2026-12-29, and #35 and #36 on 2026-12-30, with merge commits, so the commit ids in the records stay
-valid. That was the first wave, 21 buttons. The second one is below.
+valid. That was the first wave, 21 buttons. PR #40 (a name that Revit 2022 lacks) followed on 2026-12-31, and the second wave on 2027-01-01: #44, #45, #47 to #50, and #37 last. Nothing that Rob has cleared is left to port.
 
 ## Goal
 
@@ -27,10 +27,10 @@ The tools are eventually for other firms, so ports keep full Revit behavior.
 Rob, 2026-12-30, on the 15 buttons that were left:
 
 - **Go:** Sheet Export ("absolutely yes"), Align Scope Box and Align Section Box, 3D by Selection, Curve Boolean, Custom Spot Elevation, the level tools (FFL/TOS Pair, Create FFL, Create TOS), Show RG Grids & Levels Only.
-- **With a condition:** for the level tools and the grids one, Rockwell's names, level heads, offset parameter and workset have to become settings that any firm can adapt. Rob wants to work out how together: show the
-  design before building.
+- **With a condition:** for the level tools and the grids one, Rockwell's names, level heads, offset parameter and workset have to become settings that any firm can adapt. Rob approved the way on 2026-12-31: a step
+  "Revit standards" in the setup wizard, and what is different in a project is kept in that project ([design](../product/specs/revit-standards.md)).
 - **Not ready, wait for Rob:** Template Modifier, Move View, Align Viewport, Model Exporter, Wall Studio.
-- One pull request for each tool or pair. Order: the Align pair, 3D by Selection, Curve Boolean, Custom Spot Elevation, then Sheet Export (`robmintzes/sheet-export`, R30) and the ones with settings.
+- One pull request for each tool or pair. Order: the Align pair, 3D by Selection, Curve Boolean, Custom Spot Elevation, the level tools with the Revit standards, Show Own Grids & Levels Only, Sheet Export.
 
 ## State
 
@@ -49,7 +49,7 @@ Rob, 2026-12-30, on the 15 buttons that were left:
    Demo first, then Array Along Path, Copy Filters, InPlace to Loadable, Renumber Along Path,
    Spline to Arcs, Segment Slicer, Grid Bubbles, Bulk Crop Adjust, Copy Scope Boxes, Material Legend, Type Mark Sync, Materials
    Batch, Auto Tag, Legend Labels, the two 3D tools, Replace Element, Tag Doctor, BIM Help, Pattern Studio and Reload. Each tool's list is at the end of its guide (`docs/toolbar/tools/` there). Nothing generated here has run
-   in Revit yet. GPT's late reviews of the last four tools (2026-12-28) said yes to throwaway models and no to real projects; their
+   in Revit yet. The second wave isn't in that folder: render it again first. GPT's late reviews of the last four tools (2026-12-28) said yes to throwaway models and no to real projects; their
    findings are fixed, and no other model has seen those fixes.
 2. **Undo in a workshared project** is to be measured there, too. Once, on a Revit 2022 cloud model, a commit that borrowed an
    element cleared the undo history. Every tool but Type Mark Sync says that one Undo takes everything back. Rob, 2026-12-28:
@@ -90,6 +90,19 @@ Rob, 2026-12-30, on the 15 buttons that were left:
    deleted it. On Rob's word of 2026-12-31 it works in another way: files only ever move, never over another one, and one from before stays in `_Export Reports/Replaced <when>`. A fourth review tried that with 300 sheets: all 901 files
    from before were there afterwards, byte for byte. It still found nine holes for the case that a connection breaks, or somebody else writes, at just the wrong moment. All are fixed, with a test for each. **No other model has seen
    those last fixes.** In Revit, begin with an empty folder, then a copy of an issued set. The original has the bugs of the first reviews: design-technology #894.
+8. **Align Scope Box and Align Section Box:** no other model has seen the fixes of the second round. In Revit, look first at a wall in a family that is mirrored, at a line in a linked drawing, and at
+   what the grids and crops of a scope box do when it turns. The original chooses the wrong direction in the same cases: design-technology #895.
+9. **3D by Selection:** in Revit, look first at whether the new view lands beside the others in the Project Browser, at a browser with a filter, and at a room under a slanted wall.
+10. **Curve Boolean** can delete the curves that were selected. Both reviews of its code found ways to lose some, and all are fixed, with a test for each. No other model has seen the fixes of the second round. The geometry was tried
+   on 13,500 made-up drawings: turned, in another order and drawn the other way around, each gives the same regions, but for one that is refused at one angle. The original refuses about a fifth of such drawings, and most round corners at an odd angle:
+   design-technology #896. In Revit, begin with a copy, lines, and "Delete the curves I selected".
+11. **Custom Spot Elevation** adds a label to the family of the spot symbol when the user asks for one that isn't there. It only can when the family is made like Rockwell's: each label a text that a Yes/No parameter of the type shows. With any other
+   symbol, it offers the labels that are there. In Revit, look first at Rockwell's symbol with a label that is new, at the time that reading the symbol takes, and at the number in the window against the one on the drawing. No other model has seen the fixes
+   of the second round, of the code or of the page.
+12. **Level Pair, Add Finish Levels, Add Slab Levels** (R35, PR #49): names, heads, global parameter and workset are the firm's now, set in the wizard, and a project can differ. In Revit,
+   look first at which level of a floor moves when the global parameter changes: if it can be the older one even when it is pinned, the dimension between them has to go. Then at whether the hidden record with a project's names survives
+   synchronizing, and at the length of the copied levels.
+13. **Show Own Grids & Levels Only** (R36, PR #50): in Revit, look first at whether a filter on a workset goes by its name in linked models. All of the tool stands on that.
 
 ## Incremental Edit Log
 
@@ -161,6 +174,16 @@ Rob, 2026-12-30, on the 15 buttons that were left:
 - 2026-12-30: PR #35 merged, and the Live Check folder made anew from it. Tag Doctor: whose model a link is, by Opus. Code reviewed by Gemini 4 Neon (5 findings, most of them a
   convincing guess that was wrong), interface by Claude Fable 5.2 (9 findings); all fixed but one small one, about forced colors. Fable's re-check found 6 more, all in the guess or the
   words around it, fixed with tests. No other model has seen those last fixes.
+- 2026-12-30: Align Scope Box and Align Section Box, which are one tool with two buttons and have no window. All of it by Opus. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon.
+- 2026-12-30: 3D by Selection. The Python side, the stand-in Revit and the fixes by Opus; the page by Claude Sonnet 5.6. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by Claude Fable 5.2.
+- 2026-12-30: Curve Boolean. The geometry from the source, repaired and with other tests; the Revit side, the stand-in Revit and the fixes by Opus; the page by Claude Sonnet 5.6. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon;
+  interface by Claude Fable 5.2 (both rounds). Astra and Neon found that five merged tools ask Revit 2022 for something that it doesn't have: PR #40.
+- 2026-12-30: Custom Spot Elevation. The Python side, the stand-in Revit and the fixes by Opus; the page by Claude Sonnet 5.6, and its changes after the reviews by a second Sonnet. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by
+  Claude Fable 5.2 (both rounds).
+- 2026-12-31: Revit standards (the wizard's step, `firm.json`, the project's own record) and the three level tools. The design by Opus, approved by Rob; the Python side, the stand-in Revit and the fixes by Opus; the page by Claude Sonnet 5.6. Code
+  reviewed by GPT-6.3 Astra (both rounds, 12 and 8 findings) and Gemini 4 Neon (11); interface by Claude Fable 5.2 (both rounds). Both code reviewers said no to the first version. No other model has seen the fixes of the second code round.
+- 2026-12-31: Show Own Grids & Levels Only. The Python side, the stand-in Revit and the fixes by Opus; the page by a second Claude Sonnet 5.6. Code reviewed by GPT-6.3 Astra (both rounds, 8 and 5 findings) and Gemini 4 Neon (11); interface by
+  Claude Fable 5.2 (both rounds). Both code reviewers said no to the first version. No other model has seen the fixes of the second code round.
 - 2026-12-30: Sheet Export. The Python side, with its own PDF combiner, the stand-in Revit and the fixes by Opus; the page by Claude Sonnet 5.6, and its changes after the first
   interface review by a second Sonnet. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by Claude Fable 5.2 (both rounds).
 - 2026-12-31: Sheet Export, once more. Third review of the code by GPT-6.3 Astra (11 findings), the new way of replacing files by Opus on Rob's word, a fourth review by Astra (9 findings, all fixed); the page's part of it by Claude

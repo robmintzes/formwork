@@ -1,0 +1,292 @@
+# -*- coding: utf-8 -*-
+"""Custom Spot Elevation: a spot elevation with a label that fits what was clicked, such as T.O. COUNTER.
+
+Generated, managed file. The user clicks what to measure, and then where the label goes. The window suggests labels, and the spot elevation is made while it is open, so that a refusal costs no clicks.
+After Custom Spot Elevation by Rockwell Group Design Technology.
+"""
+from __future__ import absolute_import, print_function
+import io
+import os
+
+from pyrevit import DB, forms, revit
+from Autodesk.Revit.Exceptions import InvalidOperationException, OperationCanceledException
+from Autodesk.Revit.UI.Selection import ObjectType
+from {{ package }} import remembered
+from {{ package }}.bridge import expose
+from {{ package }}.changes import Refused, Unsure, edited_by_another, in_transaction, refused, taken_back
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.log import log
+from {{ ui_package }}.selection_guide import SelectionGuide
+import {{ ns }}_spot_reader as reader
+import {{ ns }}_spot_symbols as symbols
+import {{ ns }}_spot_words as words
+import {{ ns }}_spot_writer as writer
+
+__author__ = {{ author_literal }}
+__title__ = "Custom Spot Elevation"
+TITLE = "Custom Spot Elevation"
+STORE = "custom-spot-elevation"
+HERE = os.path.dirname(os.path.abspath(__file__))
+MEASURE, LABEL = "Click a face or an edge to measure", "Click where the label goes. It stays level with the point"
+UNKNOWN = u" So its labels can't be read."
+PICK_NOWHERE = "Nothing can be picked in this view. Open an elevation or a section."
+SOMEBODYS = u"Somebody else is editing this view, and Revit has to give it a work plane for the second click. Ask them to synchronize, or set a work plane that faces you."
+
+
+# -- picking ---------------------------------------------------------------------------------------------
+
+def _faces_us(view):
+    """Whether the view has a work plane that a point can be picked on: not one that is seen from its edge."""
+    return view.SketchPlane is not None and abs(view.SketchPlane.GetPlane().Normal.DotProduct(view.ViewDirection)) > 0.01
+
+
+def pick(uidoc, view):
+    """(what was clicked, where the label goes), or None when the user doesn't want to. Revit only gives a point on a work plane, which most sections have none of, or one that is seen from its edge. So the view gets one while the user clicks, and is as it was again
+    afterwards. Raises Refused for what can't be measured."""
+    doc = uidoc.Document
+    try:
+        with SelectionGuide(TITLE, steps=2, uidoc=uidoc) as guide:
+            guide.step(1, MEASURE, hint="Esc to cancel")
+            clicked = uidoc.Selection.PickObject(ObjectType.PointOnElement, MEASURE)
+            if clicked.LinkedElementId != DB.ElementId.InvalidElementId or not reader.can_be_measured(doc.GetElement(clicked.ElementId)):
+                raise Refused(u"Click something that is built in this project, such as a floor, a counter or a ceiling. Revit's add-ins can't measure in a linked model.")
+
+            def place():
+                if not _faces_us(view):
+                    plane = DB.Plane.CreateByNormalAndOrigin(view.ViewDirection, clicked.GlobalPoint)
+                    in_transaction(doc, TITLE, lambda: setattr(view, "SketchPlane", DB.SketchPlane.Create(doc, plane)), [])
+                guide.step(2, LABEL, hint="Esc to cancel")
+                return uidoc.Selection.PickPoint(LABEL)
+            if _faces_us(view):
+                return clicked, place()
+            if edited_by_another(doc, view):
+                raise Refused(SOMEBODYS)
+            return clicked, taken_back(doc, TITLE, place)
+    except OperationCanceledException:
+        return None
+
+
+# -- the window --------------------------------------------------------------------------------------------
+
+class SpotWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True      # Escape closes an open menu first
+
+    def __init__(self, doc, view, vocabulary, clicked, head):
+        """Raises Refused when Revit can't measure what was clicked."""
+        self.doc, self.view_id, self.vocabulary, self.head = doc, view.Id, vocabulary, head
+        element = doc.GetElement(clicked.ElementId)
+        self.what, own = reader.clicked(doc, element), reader.level_of(element)
+        self.places = reader.places(doc, view, clicked)
+        self.levels = [(eid_int(level.Id), level.ProjectElevation) for level in reader.levels_of(doc)]
+        self.level = eid_int(own) if own is not None else words.level_under(self.levels, clicked.GlobalPoint.Z)
+        usual = doc.GetDefaultElementTypeId(DB.ElementTypeGroup.SpotElevationType)
+        there = [eid_int(kind.Id) for kind in reader.types_of(doc)]
+        kept = next((eid_int(kind.Id) for kind in reader.types_of(doc) if reader.name_of(kind) == remembered.read(STORE).get("type")), None)
+        self.kind = kept or (eid_int(usual) if eid_int(usual) in there else there[0])
+        self.tried = {}                             # {(id of a type, id of a level): writer.try_out's answer, or why there is none}
+        self.symbols = {}                           # {id of a symbol's family: symbols.read's answer, or why there is none}
+        self.broken = u""                           # why nothing more may be done here, in a sentence
+        first = self._try(self.kind, self.level)
+        if first == writer.NOWHERE:
+            raise Refused(first)
+        if own is None and isinstance(first, dict):                             # Revit measures the thing, and the click can have been a little beside it
+            self.level = words.level_under(self.levels, first["at"].Z)
+        self.spot, self.shown, self.notes, self.added = None, u"", [], []         # [(a label, the symbol that it was added to)], where it stays, whatever becomes of the spot
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 620, 720
+        self.MinWidth, self.MinHeight = 390, 520
+
+    def _at_home(self):
+        if not self.doc.IsValidObject:
+            raise ValueError("The project this window was opened from is closed. Close this window, too.")
+        if self.spot is not None:
+            raise ValueError("The spot elevation is made already.")
+        if self.broken:
+            raise ValueError(self.broken)
+
+    def _get(self, key):
+        return self.doc.GetElement(eid(key)) if key is not None else None
+
+    def _try(self, kind, level):
+        """What Revit makes of a type and a level at this place, or why it doesn't, in a sentence. Each is only tried once."""
+        if (kind, level) not in self.tried:
+            try:
+                self.tried[kind, level] = writer.try_out(self.doc, self._get(eid_int(self.view_id)), self.places, self.head, self._get(kind), self._get(level))
+            except Unsure as reason:
+                self.broken = u"{}".format(reason)          # something of the try may still be there, so there is no next one
+                raise
+            except Refused as reason:
+                self.tried[kind, level] = u"{}".format(reason)
+        return self.tried[kind, level]
+
+    def _family(self, kind):
+        symbol = reader.symbol_of(self.doc, self._get(kind))
+        return symbol.Family if symbol is not None else None
+
+    def _symbol(self, family):
+        """symbols.read of a family, which takes a moment, or why Revit doesn't open it, in a sentence. Then nobody knows its labels: what a type is called isn't always what it shows."""
+        key = eid_int(family.Id)
+        if key not in self.symbols:
+            try:
+                self.symbols[key] = symbols.read(self.doc, family)
+            except Refused as reason:
+                log(u"Custom Spot Elevation: {}", reason)
+                self.symbols[key] = u"{}".format(reason)
+        return self.symbols[key]
+
+    def _shows(self, kind, label):
+        """The id of the type of a symbol's family that shows a label, or nothing for "". None when there is none. The one that ``kind`` has now comes first: another one can have the same text and another shape."""
+        symbol = reader.symbol_of(self.doc, self._get(kind))
+        there, ids, now = self._symbol(symbol.Family), reader.kinds_of(self.doc, symbol.Family), reader.name_of(symbol)
+        if not isinstance(there, dict):
+            return None
+        return next((ids[name] for name in sorted(there, key=lambda name: (name != now, name)) if name in ids and words.key_of(there[name][0]) == words.key_of(label)), None)
+
+    @expose
+    def init_data(self):
+        """What the page starts with:
+        what         what was clicked, such as "Casework: Base Cabinet"
+        suggested    [labels] that fit it, the best first
+        prefixes     what can stand before a label, such as "T.O."
+        types        [{"id", "name", "labels": whether it has a symbol, which it needs for a label}] of spot elevations
+        levels       [{"id", "name"}], from below
+        type, level  the ids to begin with. ``level`` can be None"""
+        self._at_home()
+        return {"what": self.what["words"], "suggested": words.suggested(self.vocabulary, self.what["family"], self.what["type"], self.what["category"]), "prefixes": self.vocabulary["prefixes"],
+                "types": [{"id": eid_int(kind.Id), "name": reader.name_of(kind), "labels": reader.symbol_of(self.doc, kind) is not None} for kind in reader.types_of(self.doc)],
+                "levels": [{"id": eid_int(level.Id), "name": level.Name} for level in reader.levels_of(self.doc)], "type": self.kind, "level": self.level}
+
+    @expose
+    def labels(self, kind=None):
+        """What there is to choose for a type of spot elevations:
+        labels       [{"label", "takes": whether it can have a prefix, "there": [the prefixes that its symbol has it with, "" for none]}], by name: the firm's and the symbol's, but only the symbol's when it takes no new ones.
+                     [] for a type without a symbol
+        closed       why it takes no new ones, in a sentence, or "" """
+        self._at_home()
+        symbol = reader.symbol_of(self.doc, self._get(kind))
+        if symbol is None:
+            return {"labels": [], "closed": u""}
+        there = self._symbol(symbol.Family)
+        if not isinstance(there, dict):
+            return {"labels": [], "closed": there + UNKNOWN}
+        found = words.all_labels(self.vocabulary, [label for label, _ in there.values() if label])
+        if self._takes_more(symbol):
+            return {"labels": found, "closed": u""}
+        return {"labels": [each for each in found if each["there"]], "closed": u"The symbol {} takes no new labels.".format(symbol.Family.Name)}
+
+    def _takes_more(self, symbol):
+        """Whether there can be another label like the one that this type of the symbol shows. The symbol is one that Revit opens."""
+        return self._symbol(symbol.Family).get(reader.name_of(symbol), (u"", False))[1]
+
+    @expose
+    def preview(self, kind=None, level=None, label="", prefix=""):
+        """What these choices would make. ``label`` is one of ``labels``, or what was typed, or "" for none. {"label": as it is written on the drawing, "value": the number, as it is written, or "", "symbol": whether there is one, "new":
+        the name of the symbol that the label is added to, or "", "note": a sentence about the level, or "", "problem": why it can't be made, in a sentence, or ""}"""
+        self._at_home()
+        family = self._family(kind)
+        found = {"label": words.label_in(label, prefix, self.vocabulary), "value": u"", "symbol": family is not None, "new": u"", "note": u"", "problem": u""}
+        if found["label"] and family is None:
+            found["problem"] = u"This type has no symbol, so it can't have a label. Choose another type under More, or no label."
+        elif family is not None and self._shows(kind, found["label"]) is None:
+            found.update(self._lacks(reader.symbol_of(self.doc, self._get(kind)), found["label"]))
+        tried = self._try(kind, level)
+        if not isinstance(tried, dict):
+            return dict(found, problem=found["problem"] or tried)
+        if tried["value"] is not None:
+            found["value"] = reader.length(self.doc, tried["value"], self._get(kind))
+        if level is not None and not tried["relative"]:
+            found["note"] = u"This type measures from the project's base point or the survey point, and not from a level."
+        return found
+
+    def _lacks(self, symbol, label):
+        """What ``preview`` says when the symbol doesn't have a label yet, or none of its types is without one."""
+        if not label:
+            return {"symbol": False}
+        why, there = words.why_no_name(label), self._symbol(symbol.Family)
+        if not why and not isinstance(there, dict):
+            why = there + UNKNOWN + u" Choose another type under More, or no label."
+        elif not why and not self._takes_more(symbol):
+            why = u"{} isn't in the symbol {}, which takes no new labels. Choose another label, or another type under More.".format(label, symbol.Family.Name)
+        return {"problem": why} if why else {"new": symbol.Family.Name}
+
+    @expose
+    def execute(self, kind=None, level=None, label="", prefix=""):
+        """Make the spot elevation: {"made": what it says}. Then the page closes the window. {"made": "", "why"} when Revit doesn't, or when something is wrong. A label that was added to the symbol by then stays there, and "why" says so."""
+        shown = self.preview(kind, level, label, prefix)
+        if shown["problem"]:
+            return {"made": u"", "why": shown["problem"]}
+        family, symbol = self._family(kind), DB.ElementId.InvalidElementId
+        try:
+            if shown["new"]:
+                symbol = symbols.add(self.doc, family, shown["label"], reader.name_of(reader.symbol_of(self.doc, self._get(kind))))
+                self.symbols = {}
+                self.added.append((shown["label"], shown["new"]))
+            elif shown["symbol"]:
+                symbol = self._shows(kind, shown["label"])
+            self.spot, self.notes = writer.place(self.doc, TITLE, self._get(eid_int(self.view_id)), self._try(kind, level), self.head, self._get(kind), self._get(level), shown["label"], symbol)
+        except Refused as reason:
+            if isinstance(reason, Unsure):
+                self.broken = u"{}".format(reason)
+            return {"made": u"", "why": u" ".join([each for each in (u"{}".format(reason), self.left()) if each])}
+        self.shown = shown["label"]
+        remembered.write(STORE, {"type": reader.name_of(self._get(kind))})
+        return {"made": shown["label"] or shown["value"] or TITLE}
+
+    def left(self):
+        """What there is to say about labels that were added to a symbol, and that no spot elevation shows, or ""."""
+        added = [each for each in self.added if self.spot is None or each[0] != self.shown]
+        said = [u"The label {} is in the symbol {} now, and stays there.".format(*each) for each in added]
+        return u" ".join(said + [u"Undo takes it out again." if len(added) == 1 else u"Undo takes them out again, one at a time."]) if said else u""
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("Custom Spot Elevation client error: {}", message or "(no message)")
+        if stack:
+            log("Custom Spot Elevation client stack: {}", stack)
+        return {"logged": True}
+
+
+# -- the command -------------------------------------------------------------------------------------------
+
+def why_not_here(doc):
+    if doc is None or doc.IsFamilyDocument or doc.IsReadOnly:
+        return "Open a project that can be changed first."
+    view = doc.ActiveView
+    if view.ViewType not in (DB.ViewType.Elevation, DB.ViewType.Section, DB.ViewType.Detail) or view.IsTemplate or abs(view.ViewDirection.Z) > 1e-6:         # a detail can be a callout of a plan, too
+        return "Open an elevation, a section or a callout of one first."
+    return "" if reader.types_of(doc) else "This project has no types of spot elevations. Load one from another project, then try again."
+
+
+def main():
+    doc, uidoc = revit.doc, revit.uidoc
+    window, why = None, why_not_here(doc)
+    if why:
+        forms.alert(why, title=TITLE)
+        return
+    try:
+        with io.open(os.path.join(HERE, "labels.json"), "r", encoding="utf-8-sig") as stream:
+            vocabulary = words.vocabulary_in(stream.read())
+        try:
+            picked = pick(uidoc, doc.ActiveView)
+        except InvalidOperationException as error:
+            log(u"Custom Spot Elevation: picking failed: {}", error)
+            raise Refused(PICK_NOWHERE)
+        if picked is None:
+            return
+        window, why = refused(lambda: SpotWindow(doc, doc.ActiveView, vocabulary, *picked))
+        if window is None:
+            raise Refused(u"Revit doesn't tell enough about what you clicked: {}".format(why))
+        window.show()
+    except (Refused, WebView2HostError, ValueError, IOError) as reason:
+        forms.alert(u"\n\n".join([each for each in (u"{}".format(reason), window.left() if window is not None else u"") if each]), title=TITLE)
+        return
+    notes = [each for each in window.notes + [window.left()] if each]
+    if notes:
+        forms.alert(u"\n\n".join([u"The spot elevation is made." if window.spot is not None else u"No spot elevation was made."] + notes), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()

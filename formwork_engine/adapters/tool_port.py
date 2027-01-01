@@ -88,6 +88,7 @@ def template_values(profile: Profile, tool: ToolPort) -> dict[str, str]:
         "ns": technical.namespace,
         "tool_id": tool.surface,
         "tool_title": tool.title,
+        "title_literal": py_string(tool.title),
         "tool_host": tool_host,
         "assets_host": assets_host,
         "logo_alt": html(identity.logo_alt),

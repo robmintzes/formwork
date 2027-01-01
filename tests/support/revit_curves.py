@@ -756,7 +756,7 @@ class Transaction(revit_views.Transaction):
         self.preprocessor = preprocessor
 
     def Commit(self):
-        messages = [Message(*failure) for name, failure in self.doc.failures if name == self.name]
+        messages = [getattr(self.doc, "message", Message)(*failure) for name, failure in self.doc.failures if name == self.name]
         self.doc.regenerated = True
         if self.doc.at_commit:
             self.doc.at_commit(self.name)

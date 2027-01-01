@@ -168,7 +168,28 @@
       "type": "array",
       "minItems": 1,
       "uniqueItems": true,
-      "items": {"enum": ["pyrevit-sample", "wpf-specimen", "html-guide", "governance", "mcp-bridge", "ui-kit", "web-host", "array-along-path", "spline-to-arcs", "segment-slicer", "inplace-to-loadable", "replace-element", "copy-filters", "renumber-along-path", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "3d-by-workset", "3d-by-scope-box", "material-legend", "legend-labels", "type-mark-sync", "materials-batch", "auto-tag", "tag-doctor", "pattern-studio", "sheet-export", "bim-help", "reload-pyrevit", "revit-addin", "python-app", "web-app"]}
+      "items": {"enum": ["pyrevit-sample", "wpf-specimen", "html-guide", "governance", "mcp-bridge", "ui-kit", "web-host", "array-along-path", "spline-to-arcs", "segment-slicer", "curve-boolean", "inplace-to-loadable", "replace-element", "copy-filters", "renumber-along-path", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "align-scope-box", "align-section-box", "level-pair", "add-finish-levels", "add-slab-levels", "own-grids-levels", "3d-by-selection", "3d-by-workset", "3d-by-scope-box", "material-legend", "legend-labels", "type-mark-sync", "materials-batch", "auto-tag", "tag-doctor", "custom-spot-elevation", "pattern-studio", "sheet-export", "bim-help", "reload-pyrevit", "revit-addin", "python-app", "web-app"]}
+    },
+    "revit_standards": {
+      "description": "What the firm's levels are called in Revit, and where levels and grids belong. Whatever isn't here is Formwork's own answer.",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {"^x-": {}},
+      "properties": {
+        "levels": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {"^x-": {}},
+          "properties": {
+            "finish_name": {"$ref": "#/$defs/level_name", "default": "{floor} FFL", "description": "Name of a finish level. {floor} is where the floor's own name goes."},
+            "slab_name": {"$ref": "#/$defs/level_name", "default": "{floor} TOS", "description": "Name of a slab level."},
+            "finish_head": {"$ref": "#/$defs/revit_name", "default": "AFF", "description": "A word in the name of the level type for finish levels."},
+            "slab_head": {"$ref": "#/$defs/revit_name", "default": "TOS", "description": "A word in the name of the level type for slab levels."},
+            "distance_parameter": {"$ref": "#/$defs/revit_name", "default": "Finish Floor Offset", "description": "The global parameter that says how far a slab is below its finish."},
+            "workset": {"$ref": "#/$defs/revit_name", "default": "Shared Levels and Grids", "description": "The workset for levels and grids."}
+          }
+        }
+      }
     },
     "maintainers": {
       "type": "array",
@@ -186,6 +207,8 @@
     }
   },
   "$defs": {
+    "level_name": {"type": "string", "maxLength": 80, "pattern": "^(?:[^\\\\:{}\\[\\]|;<>?`~]*[^\\\\:{}\\[\\]|;<>?`~\\s\\-_.,][^\\\\:{}\\[\\]|;<>?`~]*\\{floor\\}[^\\\\:{}\\[\\]|;<>?`~]*|[^\\\\:{}\\[\\]|;<>?`~]*\\{floor\\}[^\\\\:{}\\[\\]|;<>?`~]*[^\\\\:{}\\[\\]|;<>?`~\\s\\-_.,][^\\\\:{}\\[\\]|;<>?`~]*)$"},
+    "revit_name": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\\\:{}\\[\\]|;<>?`~]+$"},
     "https": {"type": "string", "pattern": "^https://[^\\s<>\"'`]+$"},
     "folder_title": {"type": "string", "pattern": "^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$", "maxLength": 40},
     "asset_files": {

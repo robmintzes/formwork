@@ -1,0 +1,163 @@
+# -*- coding: utf-8 -*-
+"""Custom Spot Elevation: what the family of the spot symbol shows, and a new label in it.
+
+In such a family, each label is a text that a Yes/No parameter of its type shows or hides, and each type shows one of them. A new label is a copy of the text that is shown now, so that it has its place and its look, with
+a parameter and a type of its own. The family is opened, changed and loaded again, which can't happen while a transaction is open.
+"""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+from {{ package }}.changes import Refused, in_transaction, refused
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+import {{ ns }}_spot_reader as reader
+import {{ ns }}_spot_words as words
+
+__author__ = {{ author_literal }}
+
+
+class Overwrite(DB.IFamilyLoadOptions):
+    """The family comes from this very project, and so do all values of its types. What is nested in it stays as the project has it."""
+
+    def OnFamilyFound(self, in_use, overwrite):
+        overwrite.Value = True
+        return True
+
+    def OnSharedFamilyFound(self, shared, in_use, source, overwrite):
+        source.Value, overwrite.Value = DB.FamilySource.Project, False
+        return True
+
+
+def _open(doc, family):
+    source, why = refused(lambda: doc.EditFamily(family))
+    if source is None:
+        raise Refused(u"Revit doesn't open the symbol {}: {}".format(family.Name, why or u"it gives no reason."))
+    return source
+
+
+def _close(source):
+    if not source.Close(False):
+        log(u"Custom Spot Elevation: Revit didn't close the family {}", source.Title)
+
+
+# -- what it shows -----------------------------------------------------------------------------------------
+
+def _is_switch(driver):
+    return not driver.IsInstance and driver.Definition.GetDataType() == DB.SpecTypeId.Boolean.YesNo
+
+
+def _texts(source):
+    """[(text, the parameter that shows or hides it, or None)] of a family, but for those that never show."""
+    found = []
+    for text in DB.FilteredElementCollector(source).OfClass(DB.TextElement):
+        visible = text.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM)
+        driver = source.FamilyManager.GetAssociatedFamilyParameter(visible) if visible is not None else None
+        if driver is not None or visible is None or visible.AsInteger() != 0:
+            found.append((text, driver))
+    return found
+
+
+def _shown(texts, kind):
+    """The ones that a type of the family shows. What goes by something else than a Yes/No parameter of the type may show."""
+    return [(text, driver) for text, driver in texts if driver is None or not _is_switch(driver) or kind.AsInteger(driver)]
+
+
+def _label_of(texts, kind):
+    """(its text, the parameter that shows it), or None."""
+    shown = _shown(texts, kind)
+    at = words.label_among([text.Text for text, _ in shown], kind.Name)
+    return shown[at] if at is not None else None
+
+
+def _can_have_more(texts, kind):
+    """Whether there can be another label like the one of this type: it has to be clear which text that is, a parameter that can be set has to show it, and no other text may go by that one with a formula."""
+    label = _label_of(texts, kind)
+    if label is None or label[1] is None or not _is_switch(label[1]) or label[1].IsDeterminedByFormula:
+        return False
+    return not any(driver is not None and label[1].Definition.Name in (driver.Formula or u"") for _, driver in texts)
+
+
+def _shown_by_each(source):
+    """{name of a type: the ids of the texts that it shows}"""
+    texts = _texts(source)
+    return dict((kind.Name, set(eid_int(text.Id) for text, _ in _shown(texts, kind))) for kind in source.FamilyManager.Types)
+
+
+def read(doc, family):
+    """{name of a type: (what it shows as its label, or "", whether there can be another one like it)} of a symbol's family. Raises Refused when it can't be opened."""
+    source = _open(doc, family)
+    try:
+        texts, found = _texts(source), {}
+        for kind in source.FamilyManager.Types:
+            label = _label_of(texts, kind)
+            found[kind.Name] = words.tidy(label[0].Text if label is not None else u" ".join([text.Text for text, _ in _shown(texts, kind)])), _can_have_more(texts, kind)
+        return found
+    finally:
+        _close(source)
+
+
+# -- a new label -----------------------------------------------------------------------------------------------
+
+def _in_use(doc, family):
+    """Why a family can't be changed now, in a sentence, or "", as far as this copy of the project knows."""
+    if doc.IsWorkshared:
+        for key in [family.Id] + list(family.GetFamilySymbolIds()):
+            if DB.WorksharingUtils.GetCheckoutStatus(doc, key) == DB.CheckoutStatus.OwnedByOtherUser:
+                return u"Somebody else is editing the symbol {}. When they have synchronized, reload the latest and try again.".format(family.Name)
+            if DB.WorksharingUtils.GetModelUpdatesStatus(doc, key) in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral):
+                return u"Somebody else has changed the symbol {}. Reload the latest, and try again.".format(family.Name)
+    return u""
+
+
+def _add(source, label, old, now):
+    """``old`` is the (text, parameter) of the type ``now``, which the new one is like but for that. Raises Refused when anything else would be shown or hidden with it, here or in the types that are there."""
+    manager, wanted = source.FamilyManager, _shown_by_each(source)
+    kinds = list(manager.Types)
+    made = [source.GetElement(key) for key in DB.ElementTransformUtils.CopyElement(source, old[0].Id, DB.XYZ.Zero)]
+    text = next(each for each in made if isinstance(each, DB.TextElement))
+    text.Text = label                       # it loses "all caps" with that, and a label is written in capitals anyway
+    parameter = manager.AddParameter(label, DB.GroupTypeId.Visibility, DB.SpecTypeId.Boolean.YesNo, False)
+    manager.AssociateElementParameterToFamilyParameter(text.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM), parameter)
+    for kind in kinds:
+        manager.CurrentType = kind
+        manager.Set(parameter, 0)
+    manager.CurrentType = now               # the new type takes over what this one has
+    manager.CurrentType = manager.NewType(label)
+    manager.Set(old[1], 0)
+    manager.Set(parameter, 1)
+    source.Regenerate()
+    wanted[label] = wanted[now.Name] - set([eid_int(old[0].Id)]) | set([eid_int(text.Id)])
+    if _shown_by_each(source) != wanted:
+        raise Refused(u"Other texts in the symbol {} would come or go with a new label. Choose another label, or another type under More.".format(source.Title))
+
+
+def add(doc, family, label, shown_by):
+    """Add a label to the family of a symbol: the id of its new type in the project. ``shown_by`` is the name of the type that is used now. Raises Refused, with the project as it was. ``family`` is of no use afterwards: Revit
+    makes another one of it."""
+    called, why = family.Name, _in_use(doc, family)
+    if why:
+        raise Refused(why)
+    source = _open(doc, family)
+    try:
+        manager, texts = source.FamilyManager, _texts(source)
+        now = next((kind for kind in manager.Types if kind.Name == shown_by), None)
+        if now is None or not _can_have_more(texts, now):
+            raise Refused(u"No label can be added to the symbol {}.".format(called))
+        taken = words.same_in(label, [parameter.Definition.Name for parameter in manager.Parameters] + [kind.Name for kind in manager.Types])
+        if taken is not None:
+            raise Refused(u"The symbol {} has something else with the name {} already. Choose another label.".format(called, taken))
+
+        def load():
+            in_transaction(source, u"Add a label", lambda: _add(source, label, _label_of(texts, now), now), [])
+            return source.LoadFamily(doc, Overwrite())
+        loaded, why = refused(load)
+        if why is not None:
+            raise Refused(u"Revit didn't add the label to the symbol {}: {}".format(called, why))
+    finally:
+        _close(source)
+    loaded = loaded or next((each for each in DB.FilteredElementCollector(doc).OfClass(DB.Family) if each.Name == called), None)
+    found = reader.kinds_of(doc, loaded).get(label) if loaded is not None else None
+    if found is None:
+        raise Refused(u"Revit loaded the symbol {} again, but the new label isn't in it.".format(called))
+    log(u"Custom Spot Elevation: added {} to {} ({})", label, called, eid_int(found))
+    return found
