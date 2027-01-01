@@ -243,3 +243,11 @@ The opt-in `3d-by-selection` surface registers `3d-by-selection` (PushButton, vi
 panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are `formwork_engine/templates/selection_3d/`; the
 generated bundle is `ThreeDBySelection.pushbutton` in `extensions/<extension>.extension/<tab>.tab/Views.panel`. It makes one 3D view with
 a section box in a single undoable step; live Revit verification is required before production use.
+
+## Generated tool registration: Curve Boolean
+
+The opt-in `curve-boolean` surface registers `curve-boolean` (PushButton, elements, Medium risk, sandbox) in the generated firm's
+**Elements** panel. It requires `web-host`, `ui-kit` and `pyrevit-sample`. Its source templates are
+`formwork_engine/templates/curve_boolean/`; the generated bundle is `CurveBoolean.pushbutton` in
+`extensions/<extension>.extension/<tab>.tab/Elements.panel`. It makes lines or regions in a single undoable step, and deletes the selected
+curves only when asked to; live Revit verification is required before production use.
