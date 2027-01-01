@@ -19,8 +19,8 @@ WHAT = {FINISH: u"finish", SLAB: u"slab"}
 class Level(object):
     """One in this project. ``links`` are the ids of the linked models that it monitors, and ``kind`` is the id of its type."""
 
-    def __init__(self, id, name, z, links=(), kind=None):
-        self.id, self.name, self.z, self.links, self.kind = id, name, z, tuple(links), kind
+    def __init__(self, id, name, z, links=(), kind=None, is_pinned=False):
+        self.id, self.name, self.z, self.links, self.kind, self.is_pinned = id, name, z, tuple(links), kind, is_pinned
 
 
 class Linked(object):
@@ -267,21 +267,21 @@ def _find_partner(floor, own, levels, read, reserved, planned, say):
 # -- a new pair --------------------------------------------------------------------------------
 
 def pair(typed, z, distance, levels, names, say):
-    """What a new floor gets: {"names": (finish, slab), "heights": (finish, slab), "why": what is in the way, or ""}. ``z`` is the height of the finish, or None when nobody has said it yet."""
+    """What a new floor gets: {"names": (finish, slab), "heights": (finish, slab), "why": what is in the way, or "", "wrong": "floor" or "height" when that can't stay, or "" when it is only missing}. ``z`` is the height of the finish, or None when nobody has said it yet."""
     floor = names.floor_typed(typed)
     if not floor:
-        return {"names": (u"", u""), "heights": (None, None), "why": u"Type the name of the floor, such as Level 2."}
+        return {"names": (u"", u""), "heights": (None, None), "why": u"Type the name of the floor, such as Level 2.", "wrong": u""}
     both = names.name_for(floor, FINISH), names.name_for(floor, SLAB)
     heights = (z, z - distance) if z is not None else (None, None)
     why = _unreadable(floor, names)
     there = [level.name for level in levels if fold(names.floor_of(level.name)) == fold(floor)]
     if why or there:
-        return {"names": both, "heights": heights, "why": why or u"This floor has a level {} already. To add its other one, use Add Finish Levels or Add Slab Levels.".format(there[0])}
+        return {"names": both, "heights": heights, "why": why or u"This floor has a level {} already. To add its other one, use Add Finish Levels or Add Slab Levels.".format(there[0]), "wrong": u"floor"}
     for height in heights if z is not None else ():
         there = [level.name for level in levels if _near(level.z, height)]
         if there:
-            return {"names": both, "heights": heights, "why": u"{} is at {} already.".format(there[0], say(height))}
-    return {"names": both, "heights": heights, "why": u""}
+            return {"names": both, "heights": heights, "why": u"{} is at {} already.".format(there[0], say(height)), "wrong": u"height"}
+    return {"names": both, "heights": heights, "why": u"", "wrong": u""}
 
 
 # -- plan views that are called like a level ---------------------------------------------------

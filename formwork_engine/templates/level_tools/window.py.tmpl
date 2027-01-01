@@ -210,7 +210,7 @@ class LevelsWindow(WebToolWindow):
     def _look(self, choices):
         """(what the page hears, what ``execute`` needs of it)"""
         distance = self._distance(choices)
-        found = {"problem": distance[3], "distance": u"", "rows": [], "pair": None, "heads": [], "views": 0, "kept_views": [], "ready": False, "unmonitored": False}
+        found = {"problem": distance[3], "distance": u"", "rows": [], "pair": None, "heads": [], "views": 0, "kept_views": [], "ready": False, "unmonitored": False, "loose": False}
         if distance[0] is None:
             return found, None
         setup = self._setup(distance)
@@ -223,7 +223,8 @@ class LevelsWindow(WebToolWindow):
             what = u"new" if floor.makes_partner else u"renamed" if floor.partner_renames else u"there" if floor.partner is not None else u""
             found["rows"].append({"from": floor.picked.name, "linked": floor.source is None, "to": floor.name, "other": floor.partner_name if what else u"", "other_from": floor.partner.name if floor.partner_renames else u"",
                                   "what": what, "state": state, "why": floor.why, "notes": floor.notes, "height": self.lengths.text(floor.partner_z) if what else u""})
-        found.update(heads=heads, views=len(views), kept_views=kept, ready=any(state == "change" for _, state in rows), unmonitored=any(state == "change" and floor.source is None for floor, state in rows))
+        found.update(heads=heads, views=len(views), kept_views=kept, ready=any(state == "change" for _, state in rows), unmonitored=any(state == "change" and floor.source is None for floor, state in rows),
+                     loose=bool(setup.parameter) and any(floor.makes_partner and floor.source is not None and not floor.source.is_pinned for floor, _ in rows))
         return found, (setup, rows, twins, views)
 
     def _look_at_pair(self, choices, distance, setup, found):
@@ -231,16 +232,21 @@ class LevelsWindow(WebToolWindow):
         reference = plan.as_it_is(self.picked[0], levels, all_linked)
         why = GONE.format(self.picked[0].name) if reference is None else plan.why_no_copy(reference)
         if why:
-            found["pair"] = {"names": [u"", u""], "heights": [u"", u""], "why": why}
+            found["pair"] = {"names": [u"", u""], "heights": [u"", u""], "why": why, "wrong": u""}
             return found, None
         up = self.lengths.read(text)
         z = self.clicked[1] if self.clicked is not None and self.clicked[0] == text else reference.z + up if up is not None else None
         made = plan.pair(choices.get("floor") or u"", z, distance[0], levels, self._names(), self.lengths.text)
-        why = made["why"] or standards.problem("workset", made["names"][0]) or (                # as for any name in Revit
-            u"" if z is not None else u"{} is not a height.".format(text) if text else u"Click where the finish level goes, or type how far it is above {}.".format(reference.name))
+        why, wrong = made["why"], made["wrong"]
+        if not why:
+            why, wrong = standards.problem("workset", made["names"][0]), u"floor"               # as for any name in Revit
+        if not why:
+            why, wrong = (u"{} is not a height.".format(text), u"height") if z is None and text else (u"", u"")
+        if not why and z is None:
+            why = u"Click where the finish level goes, or type how far it is above {}.".format(reference.name)
         head, reasons = self._heads()
         heads = [head(role, reference, True) for role in (FINISH, SLAB)]
-        found["pair"] = {"names": list(made["names"]), "heights": [self.lengths.text(each) if each is not None else u"" for each in made["heights"]], "why": why}
+        found["pair"] = {"names": list(made["names"]), "heights": [self.lengths.text(each) if each is not None else u"" for each in made["heights"]], "why": why, "wrong": wrong}
         return dict(found, heads=reasons, ready=not why), (setup, reference, made["names"], made["heights"], heads)
 
     def _told(self, needed):
@@ -261,10 +267,11 @@ class LevelsWindow(WebToolWindow):
         distance    as the project writes it
         rows        [{"from": the picked level, "linked": whether it is in a linked model and gets a copy here, "to": its name then, "other": the other level of its floor, "other_from": what that one is called now, when
                     it gets another name, or "", "what": "new", "renamed", "there" or "" (none is made, and "notes" say why), "height": of that one, "state": "change", "same" (nothing to do) or "skip", "why": a sentence, "notes": [sentences]}], for the two modes that add
-        pair        {"names": [finish, slab], "heights": [the same], "why": what is still in the way, or ""}, for a pair
+        pair        {"names": [finish, slab], "heights": [the same], "why": what is still in the way, or "", "wrong": "floor" or "height" when what is in that field can't stay, or "" when it is only missing}, for a pair
         heads       [why levels keep the head that they have]
         views       how many plan views are called exactly like a level that gets another name, and "kept_views" [why others keep theirs]
         unmonitored whether new levels are made after linked ones: they don't monitor them, and Revit's own Copy/Monitor would
+        loose       whether a level that isn't pinned gets tied to a new one: when the global parameter changes later, Revit decides which of the two moves
         ready       whether there is something to do"""
         self._at_home()
         found, needed = self._look(choices or {})
@@ -370,9 +377,7 @@ class LevelsWindow(WebToolWindow):
         failed += [{"name": floor.picked.name, "why": why} for (floor, _), (done, why) in zip(todo, results) if done is None]
         renamed, made = sum(len(done.renamed) for done in good), sum(len(done.made) for done in good)
         parts = [u"{} renamed".format(counted(renamed, "level"))] * bool(renamed) + [u"{} made".format(counted(made, "new level") if not renamed else made)] * bool(made)
-        notes, loose = [note for done in good for note in done.notes], [done.loose for done in good if done.loose]
-        if loose:
-            notes.append(u"When {} changes later, Revit decides which level of a floor moves. Pin those that have to stay: {}.".format(setup.parameter, u", ".join(loose)))
+        notes = [note for done in good for note in done.notes]
         changed = set(key for done in good for key in done.renamed)
         of = dict((view[0], view[3]) for view in reader.plan_views(self.doc))
         views = [each for each in views if of.get(each[0]) in changed]

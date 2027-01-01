@@ -13,7 +13,6 @@ from tests.test_tool_ports import profile
 THIRD = 1 / 3
 OFFSET = {"distance": {"parameter": "Finish Floor Offset"}}
 GONE = "It isn't there anymore, or its linked model isn't loaded."
-LOOSE = "When Finish Floor Offset changes later, Revit decides which level of a floor moves. Pin those that have to stay: {}."
 
 
 class LevelsCase(unittest.TestCase):
@@ -110,7 +109,7 @@ class FinishTests(LevelsCase):
         self.assertEqual([self.head(name) for name in ("Level 2 TOS", "Level 3 TOS", "Level 3 FFL")], ["TOS Head", "TOS Head - Survey", "AFF Head"])
         self.doc.level("Penthouse").kind = self.doc.heads["TOS Head - Survey"].Id
         done = self.run_it("finish", "Penthouse")
-        self.assertEqual((self.head("Penthouse TOS"), self.head("Penthouse FFL"), done["notes"][:-1]), ("TOS Head - Survey", "TOS Head - Survey", []), "no finish head measures from there, so the new one shows its numbers as the slab does")
+        self.assertEqual((self.head("Penthouse TOS"), self.head("Penthouse FFL"), done["notes"]), ("TOS Head - Survey", "TOS Head - Survey", []), "no finish head measures from there, so the new one shows its numbers as the slab does")
         self.assertEqual(self.open("finish", "Penthouse TOS").plan(OFFSET)["heads"], ["The level head AFF Head measures from another point, so the head stays as it is."])
 
     def test_a_linked_level_that_measures_from_another_point(self) -> None:
@@ -263,8 +262,13 @@ class FinishTests(LevelsCase):
         self.assertEqual(self.doc.levels(), self.before)
 
     def test_levels_that_arent_pinned(self) -> None:
-        self.doc.level("Level 1").Pinned = True
-        self.assertEqual(self.run_it("finish", "Level 1", "Level 2", "Penthouse")["notes"], [LOOSE.format("Level 2 TOS, Penthouse TOS")])
+        """What is tied can move when the parameter changes, and only Revit knows which one."""
+        window = self.open("finish", "Level 2")
+        self.assertEqual([window.plan({"distance": each})["loose"] for each in ({"parameter": "Finish Floor Offset"}, {"typed": "4\""})], [True, False], "a typed distance ties nothing")
+        self.doc.level("Level 2").Pinned = True
+        self.assertFalse(window.plan(OFFSET)["loose"])
+        self.assertFalse(self.open("finish", "Level 3 TOS", linked=("ROOF",)).plan(OFFSET)["loose"], "one is paired already, and both of the other floor are new")
+        self.assertEqual(self.run_it("finish", "Penthouse")["notes"], [], "it has been said")
 
     def test_without_a_place_for_the_dimension(self) -> None:
         self.doc.level("Level 2").extent = None
@@ -274,13 +278,13 @@ class FinishTests(LevelsCase):
 
     def test_a_label_that_revit_doesnt_take(self) -> None:
         self.doc.takes_labels = False
-        self.assertEqual(self.run_it("finish", "Level 2")["notes"], ["They aren't tied to each other. Revit doesn't take Finish Floor Offset as the label of the dimension between them."], "and there is no reason to pin anything")
+        self.assertEqual(self.run_it("finish", "Level 2")["notes"], ["They aren't tied to each other. Revit doesn't take Finish Floor Offset as the label of the dimension between them."])
         self.assertFalse([each for each in self.doc.elements.values() if isinstance(each, revit_levels.Dimension)], "and no dimension is left")
 
     def test_a_copy_that_monitors_is_said(self) -> None:
         self.doc.copies_monitor, self.doc.arch.transform = True, revit_levels.Transform(100.0, tilted=True)
         monitors = "{} monitors a level in a linked model, as the one that it was copied from. Look whether it should."
-        self.assertEqual(self.run_it("finish", "Level 2")["notes"], [monitors.format("Level 2 FFL"), LOOSE.format("Level 2 TOS")])
+        self.assertEqual(self.run_it("finish", "Level 2")["notes"], [monitors.format("Level 2 FFL")])
         self.assertEqual(self.run_it("pair", "Level 1", floor="Level 4", height="40'")["notes"], [monitors.format("Level 4 FFL"), monitors.format("Level 4 TOS")])
 
     def test_a_link_that_is_tilted(self) -> None:
@@ -347,7 +351,7 @@ class FinishTests(LevelsCase):
         window = self.open("finish", "Level 2")
         window.plan(OFFSET)
         self.doc.warns = ["Levels are close together."]
-        self.assertEqual(window.execute(OFFSET)["done"]["notes"][-1], "Revit says: Levels are close together.")
+        self.assertEqual(window.execute(OFFSET)["done"]["notes"], ["Revit says: Levels are close together."])
 
 
 class SlabTests(LevelsCase):
@@ -480,7 +484,7 @@ class PairTests(LevelsCase):
         choices = {**OFFSET, "floor": "Level 4", "height": "20'"}
         window = self.open("pair", "Level 2")
         self.assertEqual((window.init_data()["picked"], window.init_data()["height"]), (["Level 2"], "14' - 0\""))
-        self.assertEqual(window.plan(choices)["pair"], {"names": ["Level 4 FFL", "Level 4 TOS"], "heights": ["34' - 0\"", "33' - 8\""], "why": ""})
+        self.assertEqual(window.plan(choices)["pair"], {"names": ["Level 4 FFL", "Level 4 TOS"], "heights": ["34' - 0\"", "33' - 8\""], "why": "", "wrong": ""})
         self.assertEqual(window.execute(choices)["done"], {"sentence": "Level 4 FFL and Level 4 TOS are made.", "notes": [], "failed": []})
         self.assertEqual(self.new(), {"Level 4 TOS": round(34 - THIRD, 6), "Level 4 FFL": 34.0})
         self.assertEqual((self.head("Level 4 FFL"), self.head("Level 4 TOS"), len(self.doc.offset.labels), self.doc.steps), ("AFF Head", "TOS Head", 1, ["Level Pair"]))
@@ -494,6 +498,7 @@ class PairTests(LevelsCase):
                           ({"floor": "Level 4; 5", "height": "20'"}, "Revit doesn't allow this in a name: ;")):
             found = window.plan({**OFFSET, **more})
             self.assertEqual((found["pair"]["why"], found["ready"]), (why, False))
+            self.assertEqual(found["pair"]["wrong"], "" if "Type" in why or "Click" in why else "height" if why[:5] in ("up is", "Level") else "floor")
 
     def test_a_height_that_is_clicked(self) -> None:
         window = self.open("pair", "Level 2")
@@ -571,7 +576,7 @@ class SharedTests(LevelsCase):
         """Revit can say no without an exception."""
         self.doc.level("Level 2").workset, self.doc.keeps_worksets = 2, True
         why = "{} is on the workset Shell, because Revit doesn't let it be moved to Shared Levels and Grids."
-        self.assertEqual(self.run_it("finish", "Level 2", linked=("LEVEL 10",))["notes"][:-1], [why.format("Level 2 FFL"), why.format("LEVEL 10 TOS")])
+        self.assertEqual(self.run_it("finish", "Level 2", linked=("LEVEL 10",))["notes"], [why.format("Level 2 FFL"), why.format("LEVEL 10 TOS")])
 
     def test_a_detached_project(self) -> None:
         """It is workshared, and has no central model to ask."""
@@ -587,7 +592,7 @@ class SharedTests(LevelsCase):
         self.doc.level("Level 2").workset = 2
         done = self.run_it("finish", "Level 2", linked=("LEVEL 10",))
         why = "{} is on the workset Shell, because jdoe is editing Shared Levels and Grids."
-        self.assertEqual(done["notes"][:-1], [why.format("Level 2 FFL"), why.format("LEVEL 10 TOS")])
+        self.assertEqual(done["notes"], [why.format("Level 2 FFL"), why.format("LEVEL 10 TOS")])
 
     def test_a_level_that_somebody_has(self) -> None:
         self.doc.held = {self.doc.level("Level 2").Id: "jdoe"}

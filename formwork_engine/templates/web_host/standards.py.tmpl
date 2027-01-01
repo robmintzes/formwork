@@ -164,7 +164,7 @@ def write(doc, values, warnings, replaces=False):
         raise Refused(u"A newer version of this toolbar has saved this project's names, so this one can't change them.")
     if element is not None:
         if not said and not replaces:
-            raise Refused(u"This project has names of its own that can't be read. Save them anew under Names first.")
+            raise Refused(u"This project has names of its own that can't be read. Save them anew with Change for this project first.")
         _is_free(doc, element)
     before = _answers(said)[0]
     record = json.dumps({"version": VERSION, "changed": max(int(time.time()), int(said.get("changed", 0)) + 1),

@@ -162,11 +162,10 @@ def _expect(level, z):
 # -- the floors ------------------------------------------------------------------------------------------------
 
 class Made(object):
-    """What became of a floor: ``renamed`` {id of a level: (its old name, its new one)}, ``made`` {id of a new level: its height}, ``loose`` the name of one that was there, isn't pinned and is
-    tied to a new one now, or "", ``notes`` [sentences], and ``came`` the ids of level heads that came along from a linked model."""
+    """What became of a floor: ``renamed`` {id of a level: (its old name, its new one)}, ``made`` {id of a new level: its height}, ``notes`` [sentences], and ``came`` the ids of level heads that came along from a linked model."""
 
     def __init__(self):
-        self.renamed, self.made, self.loose, self.notes, self.came = {}, {}, u"", [], []
+        self.renamed, self.made, self.notes, self.came = {}, {}, [], []
 
 
 def _standing(doc):
@@ -224,7 +223,6 @@ def _floor(doc, floor, setup, twin):
         upper, lower = (partner, level) if floor.role == SLAB else (level, partner)
         why = _tie(doc, doc.GetElement(setup.view_id), upper, lower, _parameter(doc, setup.parameter))
         done.notes += [why] * bool(why)
-        done.loose = floor.name if not why and floor.source is not None and not level.Pinned else u""
         doc.Regenerate()                # the parameter moves what is tied to it, and may only have moved what is new
     _expect(level, floor.picked.z)
     if partner is not None:

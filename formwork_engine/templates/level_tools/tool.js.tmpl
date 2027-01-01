@@ -10,7 +10,6 @@
   var KEYS = ["finish_name", "slab_name", "finish_head", "slab_head", "distance_parameter", "workset"];
   var SHARED_NAMES = ["finish_name", "slab_name", "finish_head", "slab_head", "workset"];
   var SAMPLE = "Level 2";                         // the floor in the line that shows what the names look like
-  var TAKEN = /^There is a level /;               // the one complaint about a pair that stands with the height still empty
   var CHANGED = "Something has changed in Revit. Look at the list, then press again.";
   var STUCK = "This window didn't close. Use the X in its corner.";
   var DONE = "It is done. Close this window.";
@@ -186,7 +185,7 @@
   }
   function otherLine(row) {
     var words = row.linked ? ["Gets a copy here."] : [];
-    var lead = { "new": "New: ", renamed: "Renamed to ", there: "Is there: " }[row.what];
+    var lead = { "new": "New: ", renamed: row.other_from + " becomes ", there: "Is there: " }[row.what];
     if (lead) words.push(lead + row.other + (row.height ? ", at " + row.height : ""));
     return words.join(" ");
   }
@@ -254,10 +253,7 @@
   /* ---------------------------------------------------------------- the pair */
   // The field that is wrong, or "" while something is only missing.
   function wrongField() {
-    var pair = S.plan && S.plan.pair;
-    if (!pair || !pair.why) return "";
-    if (TAKEN.test(pair.why)) return "floor";
-    return $("floor").value.trim() && $("height").value.trim() ? "height" : "";
+    return S.plan && S.plan.pair ? S.plan.pair.wrong : "";
   }
   function paintPair() {
     if (!isPair()) return;
@@ -319,6 +315,8 @@
     text($("make-words"), "Make a global parameter " + name + " with it, so that all pairs follow it");
     show($("untied"), !(canMake() && $("make").checked));
     invalid($("typed"), !S.parameter && distanceWrong(), "note");
+    text($("loose"), "When " + (S.parameter || name) + " changes later, Revit decides which level of a floor moves. Pin those that have to stay.");
+    show($("loose"), !!(S.plan && S.plan.loose));
     text($("no-parameter"), data.no_parameter);
     show($("no-parameter"), !!data.no_parameter);
   }
@@ -344,7 +342,7 @@
     });
     text($("names-why"), S.namesWhy);
     show($("names-why"), !!S.namesWhy);
-    show($("btn-back"), names.own.length > 0);
+    show($("btn-back"), names.own.length > 0 || !!names.trouble);
     text($("btn-back"), "Back to " + names.whose + "'s");
     text($("btn-save"), S.saveFailed ? "Try again" : S.busy === "keep_names" ? "Saving…" : "Save for this project");
     lock($("btn-save"), !!S.busy);
@@ -380,7 +378,8 @@
   function keepNames(values) {
     if (S.busy || S.broken) return;
     var now = S.data.names.values;
-    if (KEYS.every(function (each) { return values[each] === now[each]; })) {
+    // What can't be read is saved anew, also with the same names.
+    if (!S.data.names.trouble && KEYS.every(function (each) { return values[each] === now[each]; })) {
       closeNames();
       ui.announce("Nothing changed.");
       return;
