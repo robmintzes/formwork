@@ -48,7 +48,7 @@ class OwnGridsWindow(WebToolWindow):
     guard_close = True      # Escape closes what is open first
 
     def __init__(self, doc):
-        self.doc, self.is_done, self.told = doc, False, None
+        self.doc, self.is_done, self.told, self.work = doc, False, None, None
         self.links = reader.in_links(doc)                           # looked at once: large models take a moment
         WebToolWindow.__init__(self)
         self.Width, self.Height = 680, 760
@@ -99,13 +99,16 @@ class OwnGridsWindow(WebToolWindow):
         if standards.problem("workset", called):
             return None, u"The name of the view filter can't be used. {}".format(standards.problem("workset", called))
         known = set(each["id"] for each in reader.templates(self.doc, None, []))
-        remembers = (makes or moves) and _low(name) != _low(standards.read(self.doc)["workset"])
-        return writer.Work(kinds, name if makes else there[_low(name)], makes, moves, remembers, called, [key for key in choices.get("templates") or [] if key in known]), u""
+        return writer.Work(kinds, name if makes else there[_low(name)], makes, moves, called, [key for key in choices.get("templates") or [] if key in known]), u""
+
+    def _workset(self, work):
+        """Revit's own workset, or None when it is still to be made."""
+        return next((each for each in reader.worksets(self.doc).values() if each.Name == work.workset), None)
 
     def _in_the_way(self, work, found, ours, others):
         """What is in the way of work that is clear, or "". ``ours`` and ``others`` are {kind: [elements]} on the workset and elsewhere, and ``found`` is the view filter with that name, or None."""
-        number = next((each for each in reader.worksets(self.doc).values() if each.Name == work.workset), None)
-        if number is not None and not number.IsOpen:
+        workset = self._workset(work)
+        if workset is not None and not workset.IsOpen:
             return u"The workset {} is closed, so nobody sees what is on it. Open it first.".format(work.workset)
         gone = [] if work.moves else [kind for kind in work.kinds if others[kind] and not ours[kind]]
         if gone:
@@ -134,24 +137,30 @@ class OwnGridsWindow(WebToolWindow):
         moves       {"grids", "levels"} how many of this project's would go to the workset
         ours        {"grids", "levels"} how many of this project's would still be shown
         same        [{"link", "grids", "levels"}] of the linked models whose grids and levels would still be shown, because they have a workset of that name, too
-        remembers   whether the project would know this workset as the one for grids and levels from then on, and the level tools put new levels there"""
+        remembers   whether the project would know this workset as the one for levels from then on, and the level tools put new ones there. Only when levels move
+        vanish      [names] of the views in which that workset isn't shown, and the ones are on which our grids and levels are now: what moves can't be seen there anymore"""
         self._at_home()
         choices = choices or {}
         work, problem = self._work(choices)
         name = work.filter if work is not None else filter_name(True, True)
         there, ours, others = reader.filter_named(self.doc, name), {}, {}
         found = {"problem": problem, "counted": work is not None, "filter": {"name": name, "there": there is not None, "also": [], "drops": []}, "moves": {GRIDS: 0, LEVELS: 0}, "ours": {GRIDS: 0, LEVELS: 0}, "same": [],
-                 "remembers": work is not None and work.remembers}
+                 "remembers": False, "vanish": []}
+        self.work = work
         if work is not None:
-            number = next((each["id"] for each in reader.here(self.doc) if each["name"] == work.workset), None)
+            workset = self._workset(work)
+            number = workset.Id.IntegerValue if workset is not None else None
             for kind in work.kinds:
                 others[kind] = writer.to_move(self.doc, [kind], number)
                 keys = set(eid_int(each.Id) for each in others[kind])
                 ours[kind] = [each for each in reader.datums(self.doc, kind) if eid_int(each.Id) not in keys]
                 found["moves"][kind] = reader.number_of(self.doc, others[kind]) if work.moves else 0
                 found["ours"][kind] = reader.number_of(self.doc, ours[kind]) + found["moves"][kind]
+            found["remembers"] = work.remembers = found["moves"][LEVELS] > 0 and _low(work.workset) != _low(standards.read(self.doc)["workset"])
+            if work.moves and workset is not None:
+                found["vanish"] = reader.not_shown_in(self.doc, [each for kind in work.kinds for each in others[kind]], workset.Id)
             found["same"] = [dict((key, each[key] if key == "link" or key in work.kinds else 0) for key in each) for each in self._same(work.workset)]
-            if there is not None:
+            if there is not None and not reader.says(there, work.kinds, number):
                 found["filter"].update(also=[each for key, each in reader.users_of(self.doc, there) if key not in work.templates], drops=[kind for kind in reader.kinds_of(there) or [] if kind not in work.kinds])
             found["problem"] = self._in_the_way(work, there, ours, others)
         found.update(ready=not found["problem"], templates=reader.templates(self.doc, there, list(ours.values())))
@@ -160,7 +169,7 @@ class OwnGridsWindow(WebToolWindow):
 
     @staticmethod
     def _told(found, choices):
-        return choices, dict((key, found[key]) for key in ("filter", "templates", "moves", "ours", "same", "problem", "remembers"))
+        return choices, dict((key, found[key]) for key in ("filter", "templates", "moves", "ours", "same", "problem", "remembers", "vanish"))
 
     @expose
     def execute(self, choices=None):
@@ -170,8 +179,7 @@ class OwnGridsWindow(WebToolWindow):
         found = self.plan(choices)
         if not found["ready"] or self.told != before:
             return {"plan": found}
-        work, _ = self._work(choices)
-        warnings = []
+        work, warnings = self.work, []
         try:
             done = writer.write(self.doc, TITLE, work, warnings)
         except Refused as reason:

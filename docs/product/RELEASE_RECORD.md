@@ -1293,6 +1293,7 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   (2026-09-15) found it for rules on text; this filter has a number, as the source's does, so it is the first thing to look at in Revit.
 - **Changed:** the window says when a filter of that name is there, and which views have it, and which view templates leave filters to their views. Those changed nothing without a word in the source.
 - **Changed:** grids and levels move all or not at all, and not when an older view filter would hide them on their new workset. In the source, what couldn't move stayed behind, and was hidden.
+  The window names the views that don't show the workset.
 - **Not taken:** two filters at once, one for grids and one for levels. Run the tool twice: each has a name of its own.
 - **Changed:** each view template is a transaction of its own, and all of it is one step in Undo. What somebody else is editing is found out before.
 - **Verification:** `tests/test_own_grids.py` on a stand-in for Revit; `tests/test_own_grids_page.py`; its Python compiled on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**

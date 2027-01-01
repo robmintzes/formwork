@@ -133,7 +133,9 @@ class PlanTests(GridsCase):
         self.assertEqual(self.plan()["problem"], "", "without moving, it is where it was")
 
     def test_what_the_project_remembers(self) -> None:
-        for more, remembers in (({}, False), ({"move": True}, False), ({"workset": OWN, "make": True, "move": True}, True), ({"workset": "Shell", "levels": False}, False), ({"workset": "Shell", "move": True}, True)):
+        """Where new levels go. An older filter can hide them everywhere else, so it only changes when the levels move."""
+        for more, remembers in (({}, False), ({"move": True}, False), ({"workset": OWN, "make": True, "move": True}, True), ({"workset": "Shell", "levels": False}, False), ({"workset": "Shell", "move": True}, True),
+                                ({"workset": OWN, "make": True, "move": True, "levels": False}, False)):
             self.assertEqual(self.plan(**more)["remembers"], remembers, more)
 
     def test_view_templates(self) -> None:
@@ -172,9 +174,12 @@ class PlanTests(GridsCase):
         Template(self.doc, "Dependent", template=False, primary=self.doc.plan).filters = self.doc.plan.filters
         Template(self.doc, "Free", template=False, of=self.doc.templates["Working"]).filters = self.doc.plan.filters
         found = self.plan()
-        self.assertEqual((found["filter"], [each["name"] for each in found["templates"] if each["has"]]), ({"name": FILTER, "there": True, "also": ["Ceiling Plan", "Free", "Level 1"], "drops": []}, ["Ceiling Plan", "Finish Plan"]),
-                         "those that have it from their template or from another view aren't counted again")
+        self.assertEqual((found["filter"], [each["name"] for each in found["templates"] if each["has"]]), ({"name": FILTER, "there": True, "also": [], "drops": []}, ["Ceiling Plan", "Finish Plan"]), "it is right as it is")
+        self.assertEqual(self.plan(workset="Shell", move=True)["filter"]["also"], ["Ceiling Plan", "Free", "Level 1"], "those that have it from their template or from another view aren't counted again")
         self.assertEqual(self.plan(levels=False, filter=FILTER)["filter"]["drops"], ["levels"])
+        self.doc.templates["Working"].filters = self.doc.plan.filters
+        self.assertNotIn("Working", self.plan(levels=False, filter=FILTER)["filter"]["also"], "what it says of filters shows nowhere")
+        self.doc.templates["Working"].filters = {}
         self.doc.templates["Finish Plan"].off = {self.filters()[0].Id}
         self.assertEqual([each["name"] for each in self.plan()["templates"] if each["has"]], ["Ceiling Plan"], "one that is switched off hides nothing")
         self.assertEqual([self.plan(**more)["filter"]["name"] for more in ({"levels": False}, {"grids": False}, {"filter": " Mine "})], ["BIMxBert - Hide Other Grids", "BIMxBert - Hide Other Levels", "Mine"])
@@ -269,6 +274,40 @@ class RunTests(GridsCase):
         self.doc.templates["Ceiling Plan"].filters = {Selection(self.doc, "Picked").Id: False}
         self.assertEqual(self.run_it(move=True)["sentence"], "1 view template set, 1 grid or level moved to the workset Shared Levels and Grids.", "what it found before is nothing new")
 
+    def test_a_view_that_doesnt_show_the_workset(self) -> None:
+        """Grids there vanish from it, whatever the filters say."""
+        view = Template(self.doc, "West", "Elevation", template=False)
+        view.without = {2}
+        self.doc.plan.without = {1, 2}
+        self.assertEqual((self.window.plan(self.choices(move=True))["vanish"], self.window.plan(self.choices())["vanish"]), (["West"], []), "the other one doesn't show it now")
+        self.assertIn("done", self.window.execute(self.choices()) if self.window.plan(self.choices()) else {})
+        view.without = {3}
+        self.window = self.script.OwnGridsWindow(self.doc)
+        self.assertEqual(self.refused(workset=OWN, make=True, move=True), "A new workset isn't shown in West, and our grids and levels would vanish there. So nothing was changed.")
+        self.window.plan(self.choices(move=True))
+        view.without = {2}
+        self.assertIn("plan", self.window.execute(self.choices(move=True)), "it is said before")
+
+    def test_a_template_that_leaves_filters_to_its_views_is_in_nobodys_way(self) -> None:
+        self.run_it("Working")
+        self.window = self.script.OwnGridsWindow(self.doc)
+        self.assertEqual(self.run_it(workset=OWN, make=True, move=True, levels=False)["sentence"], "1 view template set, 6 grids and levels moved to the workset " + OWN + ".")
+
+    def test_a_filter_that_is_right_already(self) -> None:
+        """Whoever has it: it stays as it is."""
+        self.run_it()
+        self.doc.held = {self.filters()[0].Id: "jdoe"}
+        self.window = self.script.OwnGridsWindow(self.doc)
+        self.assertEqual(self.run_it("Ceiling Plan")["sentence"], "1 view template set.")
+        self.assertEqual(self.hides("Ceiling Plan"), self.hides())
+        for shape in ("inverted", "equals", "two", "greater", "parameter", "text", "and"):
+            self.filters()[0].shape = shape
+            self.window = self.script.OwnGridsWindow(self.doc)
+            self.assertRegex(self.refused(), "can't be changed now. jdoe is editing it.", shape)
+        self.filters()[0].shape = "ours"
+        self.assertRegex(self.refused(filter=FILTER, levels=False), "can't be changed now", "other kinds")
+        self.assertRegex(self.refused(filter=FILTER, workset="Shell", levels=False), "can't be changed now", "another workset")
+
     def test_an_older_filter_that_is_switched_off(self) -> None:
         self.run_it("Elevation")
         self.doc.templates["Elevation"].off = {self.filters()[0].Id}
@@ -294,7 +333,7 @@ class RunTests(GridsCase):
         self.doc.held, entity = {}, next(iter(record.entities.values()))
         entity.values["text"] = "?"
         self.window = self.script.OwnGridsWindow(self.doc)
-        Grid(self.doc, "8").workset = 2
+        self.doc.level("Level 1").workset = 2
         self.assertRegex(self.run_it(workset="Shell", move=True)["notes"][0], "for other tools. This project has names of its own, but they can't be read")
         self.assertEqual(entity.values["text"], "?")
 
@@ -310,7 +349,10 @@ class RunTests(GridsCase):
         self.window.plan(choices)
         self.assertEqual(self.window.execute(choices), {"why": "No view template could be changed, so nothing was. Elevation: jdoe is editing it."})
         self.doc.held = {self.filters()[0].Id: "jdoe"}
-        self.assertEqual(self.window.execute(choices), {"why": "The view filter " + FILTER + " can't be changed now. jdoe is editing it."})
+        wider = self.choices("Elevation", workset="Shell", move=True)
+        self.window.plan(wider)
+        self.assertEqual(self.window.execute(wider), {"why": "The view filter " + FILTER + " can't be changed now. jdoe is editing it."})
+        self.window.plan(choices)
         self.doc.held, self.doc.newer = {}, {self.doc.templates["Elevation"].Id}
         self.assertRegex(self.window.execute(choices)["why"], "Reload Latest first")
         self.doc.answers = False

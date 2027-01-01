@@ -99,7 +99,9 @@ def _takes_filters(view):
 
 
 def _says_itself(doc, view):
-    """Whether a view or view template says which filters it has. Most views have them from their template, and dependent ones from the view that they depend on."""
+    """Whether what a view or view template says of its filters shows in a drawing. Most views have them from their template, and dependent ones from the view that they depend on."""
+    if view.IsTemplate:
+        return controls(view)
     template = doc.GetElement(view.ViewTemplateId)
     return view.GetPrimaryViewId() == DB.ElementId.InvalidElementId and (template is None or not controls(template))
 
@@ -119,6 +121,21 @@ def kinds_of(found):
     """What a view filter is for: [GRIDS, LEVELS], or None when it is for other categories, too."""
     there, names = [eid_int(each) for each in found.GetCategories()], dict((eid_int(DB.ElementId(key)), kind) for kind, key in CATEGORIES.items())
     return [names[each] for each in there] if all(each in names for each in there) else None
+
+
+def says(found, kinds, number):
+    """Whether a view filter is already the one that this tool would make, for these kinds and the workset with this id. In doubt it isn't."""
+    rule = found.GetElementFilter()
+    rules = list(rule.GetRules()) if isinstance(rule, DB.ElementParameterFilter) and not rule.Inverted else []
+    inner = rules[0].GetInnerRule() if len(rules) == 1 and isinstance(rules[0], DB.FilterInverseRule) else None
+    return (sorted(kinds_of(found) or []) == sorted(kinds) and isinstance(inner, DB.FilterIntegerRule) and isinstance(inner.GetEvaluator(), DB.FilterNumericEquals)
+            and inner.GetRuleParameter() == DB.ElementId(PARTITION) and inner.RuleValue == number)
+
+
+def not_shown_in(doc, elements, workset):
+    """[names] of the views that show one of the worksets of these grids and levels, and not this one: on it, they would vanish there."""
+    now = dict((each.WorksetId.IntegerValue, each.WorksetId) for each in elements).values()
+    return [view.Name for view in _views(doc) if not view.IsTemplate and not view.IsWorksetVisible(workset) and any(view.IsWorksetVisible(each) for each in now)]
 
 
 def hides(view, key):

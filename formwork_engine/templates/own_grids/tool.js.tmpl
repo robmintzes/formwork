@@ -132,12 +132,18 @@
   }
   // Whether the last answer was worked out for choices that Python could work with.
   function workable() { return !!S.plan && S.plan.counted; }
+  function some(names) { return listed(names.length > 4 ? names.slice(0, 3).concat([(names.length - 3) + " more"]) : names); }
+  // Views in which the workset isn't shown: what moves there can't be seen in them anymore.
+  function vanishWords() {
+    var names = S.plan ? S.plan.vanish : [];
+    if (!names.length) return "";
+    return "This workset is hidden in " + some(names) + ". What moves to it can't be seen there anymore.";
+  }
   // The views and view templates that have the filter already and aren't chosen here.
   function thereWords() {
     var filter = S.plan && S.plan.filter;
     if (!filter || !filter.also.length) return "";
-    var names = filter.also, shown = names.length > 4 ? names.slice(0, 3).concat([(names.length - 3) + " more"]) : names;
-    return "There is a view filter of this name already. It changes in " + listed(shown) + ", too." +
+    return "There is a view filter of this name already. It changes in " + some(filter.also) + ", too." +
       (filter.drops.length ? " It won't hide other " + filter.drops.join(" and ") + " there anymore." : "");
   }
   // What pressing the button does, in a sentence.
@@ -186,6 +192,9 @@
     text($("move-words"), "Move all " + word() + " of this project to it");
     var total = numbers.grids + numbers.levels;
     text($("move-note"), move ? amounts(numbers, ", ") + (total === 1 ? " is on another workset" : " are on other worksets") + (S.move ? "." : ", and would be hidden.") : "");
+    var vanish = vanishWords();
+    text($("vanish-words"), vanish);
+    show($("vanish"), !!vanish);
     show($("remembers"), !!S.plan && S.plan.remembers);
     text($("trouble"), S.data.trouble);
     show($("trouble"), !!S.data.trouble);
@@ -296,10 +305,10 @@
 
   /* What a screen reader hears of an answer: only what is different from what it heard last. */
   function tell(first) {
-    var now = { clash: clashWords(), there: thereWords(), problem: S.plan.problem };
+    var now = { clash: clashWords(), vanish: vanishWords(), there: thereWords(), problem: S.plan.problem };
     var parts = first ? ["Ready."] : [];
     if (first && !S.make && !chosen()) parts.push("Choose the workset that has our grids and levels.");
-    ["clash", "there", "problem"].forEach(function (key) {
+    ["clash", "vanish", "there", "problem"].forEach(function (key) {
       if (now[key] && now[key] !== S.said[key] && !(first && key === "problem")) parts.push(sentence(now[key]));
     });
     S.said = now;

@@ -62,11 +62,17 @@ def hold_filter(host):
     host.doc.held = {found.Id: "jdoe"}
 
 
+def hide_workset(host):
+    """Five elevations don't show the workset with our grids and levels."""
+    for name in ("North", "East", "South", "West", "Lobby"):
+        revit_datums.Template(host.doc, name, "Elevation", template=False).without = {2}
+
+
 def close_project(host):
     host.doc.IsValidObject = False
 
 
-CONTROLS = {function.__name__: function for function in (add_grid, two_models_of_that_name, one_user_of_the_filter, no_user_of_the_filter, hold_filter, close_project)}
+CONTROLS = {function.__name__: function for function in (add_grid, two_models_of_that_name, one_user_of_the_filter, no_user_of_the_filter, hold_filter, hide_workset, close_project)}
 
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
@@ -445,6 +451,15 @@ assert.equal(line(), "Moves 1 grid to the workset Shared Levels and Grids and hi
 tap($("levels")); tap($("grids")); await settle();
 assert.ok(!shown("move-row")); assert.equal(asked().move, false);
 assert.equal(line(), "Hides other levels in 3 view templates.");
+''')
+
+    def test_views_that_dont_show_the_workset(self):
+        self.run_page(r'''
+await open(); await control("hide_workset");
+tap($("move")); await serve();
+const WARN = "This workset is hidden in North, East, South, and 2 more. What moves to it can't be seen there anymore.";
+assert.equal($("vanish-words").textContent, WARN); assert.ok(shown("vanish")); assert.equal(said(WARN), 1);
+tap($("move")); await serve(); assert.ok(!shown("vanish"));
 ''')
 
     def test_none_of_ours_would_show(self):

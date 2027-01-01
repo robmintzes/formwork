@@ -51,21 +51,70 @@ class Selection(Element):
     """A saved selection, which a view can have as a filter, too."""
 
 
+class FilterIntegerRule:
+    def __init__(self, parameter, number):
+        self.parameter, self.RuleValue, self.evaluator = parameter, number, FilterNumericEquals()
+
+    def GetEvaluator(self):
+        return self.evaluator
+
+    def GetRuleParameter(self):
+        return self.parameter
+
+
+class FilterInverseRule:
+    def __init__(self, inner):
+        self.inner = inner
+
+    def GetInnerRule(self):
+        return self.inner
+
+
+class FilterNumericEquals:
+    pass
+
+
+def NOT_EQUAL(parameter, number):
+    assert isinstance(number, int)
+    return FilterInverseRule(FilterIntegerRule(parameter, number))
+
+
+class ElementParameterFilter:
+    Inverted = False
+
+    def __init__(self, rule):
+        self.rules, self.number = [rule], rule.inner.RuleValue
+
+    def GetRules(self):
+        return self.rules
+
+
 class Filter(Element):
     """``rule`` is the number of the workset whose elements it doesn't find, or None when it finds all. ``only`` are the names that it finds, when it isn't about worksets."""
     only = None
+    shape = "ours"          # how the rule is made
 
     def GetCategories(self):
         return [ElementId(each) for each in self.kinds]
 
     def GetElementFilter(self):
-        return types.SimpleNamespace(PassesFilter=lambda doc, key: doc.GetElement(key).Name in self.only if self.only else doc.GetElement(key).workset != self.rule) if self.rule is not None else None
+        if self.rule is None:
+            return None
+        made = ElementParameterFilter(NOT_EQUAL(ElementId(PARTITION if self.shape != "parameter" else "OTHER"), self.rule))
+        made.PassesFilter = lambda doc, key: doc.GetElement(key).Name in self.only if self.only else doc.GetElement(key).workset != self.rule
+        made.Inverted = self.shape == "inverted"
+        made.rules = made.rules * (2 if self.shape == "two" else 1) if self.shape != "equals" else [made.rules[0].inner]
+        if self.shape == "greater":
+            made.rules[0].inner.evaluator = object()
+        if self.shape == "text":
+            made.rules[0].inner = object()
+        return made if self.shape != "and" else types.SimpleNamespace(PassesFilter=made.PassesFilter)
 
     @staticmethod
     def Create(doc, name, kinds, rule):
         doc.must_change()
         made = Filter(doc)
-        made.Name, made.kinds, made.rule = name, [key.Value for key in kinds], rule
+        made.Name, made.kinds, made.rule = name, [key.Value for key in kinds], rule.number if isinstance(rule, ElementParameterFilter) else rule
         return made
 
     def SetCategories(self, kinds):
@@ -74,11 +123,13 @@ class Filter(Element):
 
     def SetElementFilter(self, rule):
         self.Document.must_change(self)
-        self.rule = rule
+        self.rule = rule.number
 
 
 class Template(View):
-    """A view, or a view template. ``filters`` is {id of a filter: whether it shows what it finds}, ``off`` the ids of those that are switched off, and ``of`` the template that a view has."""
+    """A view, or a view template. ``filters`` is {id of a filter: whether it shows what it finds}, ``off`` the ids of those that are switched off, ``of`` the template that a view has, and ``without`` the
+    numbers of the worksets that it doesn't show."""
+    without = ()
 
     def __init__(self, doc, name, kind="FloorPlan", template=True, controls=True, takes=True, of=None, primary=None):
         View.__init__(self, doc, name, kind, template=template, primary=primary)
@@ -93,6 +144,10 @@ class Template(View):
     @property
     def ViewTemplateId(self):
         return self.of.Id if self.of is not None else ElementId.InvalidElementId
+
+    def IsWorksetVisible(self, key):
+        assert not self.IsTemplate
+        return key.IntegerValue not in self.without
 
     def GetFilters(self):
         return list(self.filters)
@@ -178,8 +233,8 @@ def modules(doc, alerts):
         View=Template, Workset=types.SimpleNamespace(Create=create_workset), ParameterFilterElement=Filter, BuiltInCategory=types.SimpleNamespace(OST_Grids=GRIDS, OST_Levels=LEVELS),
         Grid=Grid, MultiSegmentGrid=types.SimpleNamespace(GetMultiSegementGridId=lambda grid: grid.chain.Id if grid.chain is not None else ElementId.InvalidElementId),
         FilterElement=types.SimpleNamespace(IsNameUnique=lambda document, name: not any(isinstance(each, (Filter, Selection)) and each.Name.lower() == name.lower() for each in document.elements.values())),
-        BuiltInParameter=types.SimpleNamespace(ELEM_PARTITION_PARAM=PARTITION, VIS_GRAPHICS_FILTERS=FILTERS), ElementParameterFilter=lambda rule: rule,
-        ParameterFilterRuleFactory=types.SimpleNamespace(CreateNotEqualsRule=lambda parameter, number: {True: number}[parameter.Value == PARTITION and isinstance(number, int)]),
+        BuiltInParameter=types.SimpleNamespace(ELEM_PARTITION_PARAM=PARTITION, VIS_GRAPHICS_FILTERS=FILTERS), ElementParameterFilter=ElementParameterFilter, FilterInverseRule=FilterInverseRule,
+        FilterIntegerRule=FilterIntegerRule, FilterNumericEquals=FilterNumericEquals, ParameterFilterRuleFactory=types.SimpleNamespace(CreateNotEqualsRule=NOT_EQUAL),
         FilteredElementCollector=lambda document: types.SimpleNamespace(OfClass=collector(document).OfClass, OfCategory=lambda key: _category(document, key)))
     return found
 
