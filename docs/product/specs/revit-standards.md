@@ -80,11 +80,10 @@ project.
 
 ## In what order
 
-1. `robmintzes/revit-standards`: this file, `firm.json`, the schema, the wizard's step and the kit's module. No tool yet.
-2. `robmintzes/level-tools`: the three level tools.
-3. `robmintzes/firm-grids`: the grids tool.
+1. `robmintzes/level-tools`: this file, `firm.json`, the schema, the wizard's step, the kit's module and the three level tools. They were meant to be two, but the reviews of the tools changed the settings, too.
+2. `robmintzes/firm-grids`: the grids tool, on top of it.
 
-Each is a pull request of its own, on top of the one before. All three write into projects, so each gets two reviewers.
+Both write into projects, so each gets two reviewers.
 
 ## Alternatives that were not chosen
 
