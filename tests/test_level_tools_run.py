@@ -110,7 +110,7 @@ class FinishTests(LevelsCase):
         self.doc.level("Penthouse").kind = self.doc.heads["TOS Head - Survey"].Id
         done = self.run_it("finish", "Penthouse")
         self.assertEqual((self.head("Penthouse TOS"), self.head("Penthouse FFL"), done["notes"]), ("TOS Head - Survey", "TOS Head - Survey", []), "no finish head measures from there, so the new one shows its numbers as the slab does")
-        self.assertEqual(self.open("finish", "Penthouse TOS").plan(OFFSET)["heads"], ["The level head AFF Head measures from another point, so the head stays as it is."])
+        self.assertEqual(self.open("finish", "Penthouse TOS").plan(OFFSET)["heads"], ["The level head AFF Head measures from another point, so it isn't used."])
 
     def test_a_linked_level_that_measures_from_another_point(self) -> None:
         self.doc.arch.source.elements[self.doc.arch.source.level("ROOF").kind].base = 2
@@ -602,7 +602,7 @@ class PairTests(LevelsCase):
         self.assertEqual((self.head("Level 4 FFL"), self.head("Level 4 TOS")), ("AFF Head", "TOS Head - Survey"))
         del self.doc.elements[self.doc.heads["AFF Head"].Id]
         found = self.open("pair", "Level 1").plan({**OFFSET, "floor": "Level 5", "height": "80'"})
-        self.assertEqual(found["heads"], ["This project has no level head with AFF in its name, so the levels keep the heads that they have."])
+        self.assertEqual(found["heads"], ["This project has no level head with AFF in its name, so the new levels get the head of Level 1."])
 
 
 class SharedTests(LevelsCase):
@@ -650,8 +650,14 @@ class SharedTests(LevelsCase):
     def test_a_level_that_somebody_has(self) -> None:
         again = " Run this on Level 2 again when that is done."
         self.doc.held = {self.doc.level("Level 2").Id: "jdoe"}
-        rows = self.open("finish", "Level 1", "Level 2").plan(OFFSET)["rows"]
-        self.assertEqual([(row["state"], row["why"]) for row in rows], [("change", ""), ("skip", "jdoe is editing Level 2. Ask them to synchronize first.")], "it is said before")
+        window, was = self.open("finish", "Level 1", "Level 2"), "jdoe was editing {} when this copy of the project last heard. If that is still so, this floor is left out."
+        self.assertEqual([(row["state"], row["notes"]) for row in window.plan(OFFSET)["rows"]], [("change", []), ("change", [was.format("Level 2")])], "it is said before")
+        with mock.patch.object(self.tool.writer, "borrow", lambda doc, ids: self.doc.held.clear() or {}):
+            self.assertEqual(window.execute(OFFSET)["done"]["sentence"], "2 levels renamed, 2 made.", "and only the central model knows whether it is still so")
+        self.doc.level("Level 1 TOS")._name, self.doc.level("Level 2 TOS")._name = "Level 1", "Level 2"
+        for name in ("Level 1 FFL", "Level 2 FFL"):
+            del self.doc.elements[self.doc.level(name).Id]
+        self.doc.held = {self.doc.level("Level 2").Id: "jdoe"}
         self.doc.unseen = {self.doc.level("Level 2").Id}
         done = self.run_it("finish", "Level 1", "Level 2")
         self.assertEqual((done["sentence"], done["failed"]), ("1 level renamed, 1 made.", [{"name": "Level 2", "why": "Level 2: jdoe is editing it." + again}]), "when this copy of the project didn't know of it")
@@ -665,7 +671,7 @@ class SharedTests(LevelsCase):
 
     def test_the_other_level_of_a_floor_that_somebody_has(self) -> None:
         self.doc.held = {self.doc.level("Level 3 FFL").Id: "jdoe"}
-        self.assertEqual(self.open("finish", "Level 3 TOS").plan(OFFSET)["rows"][0]["why"], "jdoe is editing Level 3 FFL. Ask them to synchronize first.")
+        self.assertRegex(self.open("finish", "Level 3 TOS").plan(OFFSET)["rows"][0]["notes"][0], "^jdoe was editing Level 3 FFL when")
 
     def test_a_view_that_somebody_has(self) -> None:
         plan_view = next(each for each in self.doc.elements.values() if isinstance(each, revit_levels.ViewPlan) and each.ViewType == "FloorPlan" and each.Name == "Level 2")

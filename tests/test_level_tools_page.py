@@ -924,11 +924,11 @@ windowEvent("focus"); nothingWaits("plan");
 tap($("btn-cancel")); assert.equal(sent("close_window").length, 1);
 ''', "held", setup=[("nobody_knows",)])
 
-    def test_a_level_that_somebody_has_is_left_out_before(self):
+    def test_a_level_that_somebody_has_is_said_before(self):
         self.run_page(r'''
 await open();
-assert.equal(rows()[1], "Level 2 Left out | jdoe is editing Level 2. Ask them to synchronize first.");
-assert.equal(runLabel(), "Rename 1 level, add 3");
+assert.equal(rows()[1], "Level 2 → becomes Level 2 TOS | New: Level 2 FFL, at 14' - 4\" | jdoe was editing Level 2 when this copy of the project last heard. If that is still so, this floor is left out.");
+assert.equal(runLabel(), "Rename 2 levels, add 4");
 ''', "held")
 
     def test_notes_are_shown_when_the_work_is_done(self):
