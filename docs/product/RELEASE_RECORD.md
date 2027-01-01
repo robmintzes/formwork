@@ -1251,9 +1251,37 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   height. Numbers are written as the type writes them.
 - **Verification:** `tests/test_spot_elevation.py` on a stand-in for Revit; `tests/test_spot_elevation_page.py`; its Python on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
 
+## R35 - Level Pair, Add Finish Levels and Add Slab Levels (2026-12-31)
+
+- **Authorization:** Rob, 2026-12-30 ("yes, but we need to figure out how to make these settings so any firm could adapt") and 2026-12-31, for the way they are settings now ([design](specs/revit-standards.md)). MIT: no third-party code in it.
+- **Source checkout:** `design-technology`, commit `59d4294a00abc9bcef94b193bee0c85322c6af7f`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R35). SHA-256:
+  - `DuoLevel.pushbutton/duo_model.py`: `23e0c9ecb77b831e8d974bd6c8ba90a0f547d1d66891d594c9b7126ef87bee89`
+  - `DuoLevel.pushbutton/script.py`: `e590681673b89e1e7f4efa8a63acf0149389d0a8317055826d920f00ad34826b`
+  - `FFL-Level.pushbutton/script.py`: `19ca11f3423958b8eac72dbb1c54e18f57cb04174e4d6e15f02139a6b1a71e55`
+  - `TOS-Level.pushbutton/script.py`: `b288b7cc7a0f2c039d18a4f843be1b8399c63d430737135ad65f87d9f40a764d`
+  - `rg_levels/adopt_flow.py`: `0c9e2c5481f37baa75a76e68f33856eb9e15a2f5ab882de4c871bfdf998f18fb`
+  - `rg_levels/borrow.py`: `7f28a2473f47334342ad00fda2c034e703095341dc3b23846ee4cadfdb4aa02e`
+  - `rg_levels/naming.py`: `92b675f8ed21e2efe4dccee8986f05ac7293176557f91f0f99d86c559b46acda`
+  - `rg_levels/pick_source.py`: `89fddfd12a4c94ee5e5e3632e8dba413c8f48c4d0fc2e269dfb63689652912f3`
+  - `rg_levels/planning.py`: `080c640596cc101e12d4945a9ef1b82d91ba0273541e450441b97fddede3d9df`
+  - `rg_levels/report.py`: `9e91adb83926d711b98e87bb609ebfdbef0f027674aa3058b19258aea77f3cf3`
+  - `rg_levels/revit_ops.py`: `ef8410098efe16c908da0ca3b7e7907bc2748697c6d556fb96756e206191ee21`
+- **Kept:** how names are read, and which level here stands for a linked one; the head by a word in its name; the other level of a floor that is found or made; existing levels that never move; a copy of the linked level that one here
+  monitors, because it has the architect's extents; one step in Undo, in which a floor that fails costs the others nothing; plan views that are named like a level; borrowing before anything is written; Copy/Monitor as the other way.
+- **Changed, for other firms:** names, words for the heads, the global parameter and the workset are the firm's, in `firm.json`, and a project can have its own, in a hidden record. Rockwell's "(HOST WALLS & DOORS)" isn't in Formwork. A project
+  without the global parameter can use another one, have one made, or do with a typed distance.
+- **Changed:** what will happen is in one window before anything is written. In the source, a question comes before it and a report after it. Level Pair and the other two have that window together.
+- **Changed:** a level head that comes along with a level of a linked model is taken out again when no level has it in the end. The source leaves it there, and says so.
+- **Changed:** when a level that was there before isn't where it was in the end, everything is taken back, and not only one floor. That goes for all levels in the project.
+- **Changed:** a level here only stands for a linked one at the same height. Revit says which model a level monitors, and not which level in it. The source also took one with a similar name at another height, and said so.
+- **Changed:** a name that the tool makes has to be one that it can read again, and a floor has one finish level and one slab level: a second one is refused.
+- **Verification:** `tests/test_level_tools_rules.py`; `tests/test_level_tools_run.py` on a stand-in for Revit; `tests/test_level_tools_page.py`; `tests/test_revit_standards.py` for the names; its Python on pyRevit's IronPython on both .NET runtimes.
+  **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R29 and R31 to R34, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R29 and R31 to R35, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

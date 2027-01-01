@@ -91,7 +91,7 @@ class ProfileValidationTests(unittest.TestCase):
         self.assertEqual(sorted(props["brand"]["properties"]["assets"]["required"]), sorted(config.ASSET_SLOTS))
         for profile in (BIMXBERT, QUILLMOOR):
             firm = json.loads((profile / "firm.json").read_text(encoding="utf-8"))
-            self.assertEqual(set(schema["required"]), set(firm) - {"$schema"})
+            self.assertEqual(set(schema["required"]), set(firm) - {"$schema", "governance", "revit_standards"}, "all but what a firm can leave out")
 
     def test_unsupported_choice_is_reported_not_hidden(self) -> None:
         codes = {d["code"] for d in validate_firm(BIMXBERT)["diagnostics"]}

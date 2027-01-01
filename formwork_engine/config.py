@@ -14,9 +14,9 @@ from formwork_engine import CONFIG_SCHEMA_VERSION, __version__
 from formwork_engine.diagnostics import Diagnostics, did_you_mean
 from formwork_engine.paths import check_relative_path, is_reserved_name
 
-SURFACES = ("pyrevit-sample", "wpf-specimen", "html-guide", "governance", "mcp-bridge", "ui-kit", "web-host", "array-along-path", "spline-to-arcs", "segment-slicer", "curve-boolean", "inplace-to-loadable", "replace-element", "copy-filters", "renumber-along-path", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "align-scope-box", "align-section-box", "3d-by-selection", "3d-by-workset", "3d-by-scope-box", "material-legend", "legend-labels", "type-mark-sync", "materials-batch", "auto-tag", "tag-doctor", "custom-spot-elevation", "pattern-studio", "bim-help", "reload-pyrevit", "revit-addin", "python-app", "web-app")
+SURFACES = ("pyrevit-sample", "wpf-specimen", "html-guide", "governance", "mcp-bridge", "ui-kit", "web-host", "array-along-path", "spline-to-arcs", "segment-slicer", "curve-boolean", "inplace-to-loadable", "replace-element", "copy-filters", "renumber-along-path", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "align-scope-box", "align-section-box", "level-pair", "add-finish-levels", "add-slab-levels", "3d-by-selection", "3d-by-workset", "3d-by-scope-box", "material-legend", "legend-labels", "type-mark-sync", "materials-batch", "auto-tag", "tag-doctor", "custom-spot-elevation", "pattern-studio", "bim-help", "reload-pyrevit", "revit-addin", "python-app", "web-app")
 # Surfaces that only make sense inside another surface's output.
-SURFACE_REQUIRES = {"mcp-bridge": ("pyrevit-sample",), "ui-kit": ("pyrevit-sample",), "web-host": ("pyrevit-sample",), "array-along-path": ("pyrevit-sample", "web-host", "ui-kit"), "spline-to-arcs": ("pyrevit-sample", "web-host", "ui-kit"), "segment-slicer": ("pyrevit-sample", "web-host", "ui-kit"), "curve-boolean": ("pyrevit-sample", "web-host", "ui-kit"), "inplace-to-loadable": ("pyrevit-sample", "web-host", "ui-kit"), "replace-element": ("pyrevit-sample", "web-host", "ui-kit"), "copy-filters": ("pyrevit-sample", "web-host", "ui-kit"), "renumber-along-path": ("pyrevit-sample", "web-host", "ui-kit"), "grid-bubbles": ("pyrevit-sample", "web-host", "ui-kit"), "crop-adjust": ("pyrevit-sample", "web-host", "ui-kit"), "copy-scope-boxes": ("pyrevit-sample", "web-host", "ui-kit"), "align-scope-box": ("pyrevit-sample", "web-host", "ui-kit"), "align-section-box": ("pyrevit-sample", "web-host", "ui-kit"), "3d-by-selection": ("pyrevit-sample", "web-host", "ui-kit"), "3d-by-workset": ("pyrevit-sample", "web-host", "ui-kit"), "3d-by-scope-box": ("pyrevit-sample", "web-host", "ui-kit"), "material-legend": ("pyrevit-sample", "web-host", "ui-kit"), "legend-labels": ("pyrevit-sample", "web-host", "ui-kit"), "type-mark-sync": ("pyrevit-sample", "web-host", "ui-kit"), "materials-batch": ("pyrevit-sample", "web-host", "ui-kit"), "auto-tag": ("pyrevit-sample", "web-host", "ui-kit"), "custom-spot-elevation": ("pyrevit-sample", "web-host", "ui-kit"), "tag-doctor": ("pyrevit-sample", "web-host", "ui-kit"), "pattern-studio": ("pyrevit-sample", "web-host", "ui-kit"), "bim-help": ("pyrevit-sample", "ui-kit"), "reload-pyrevit": ("pyrevit-sample",)}
+SURFACE_REQUIRES = {"mcp-bridge": ("pyrevit-sample",), "ui-kit": ("pyrevit-sample",), "web-host": ("pyrevit-sample",), "array-along-path": ("pyrevit-sample", "web-host", "ui-kit"), "spline-to-arcs": ("pyrevit-sample", "web-host", "ui-kit"), "segment-slicer": ("pyrevit-sample", "web-host", "ui-kit"), "curve-boolean": ("pyrevit-sample", "web-host", "ui-kit"), "inplace-to-loadable": ("pyrevit-sample", "web-host", "ui-kit"), "replace-element": ("pyrevit-sample", "web-host", "ui-kit"), "copy-filters": ("pyrevit-sample", "web-host", "ui-kit"), "renumber-along-path": ("pyrevit-sample", "web-host", "ui-kit"), "grid-bubbles": ("pyrevit-sample", "web-host", "ui-kit"), "crop-adjust": ("pyrevit-sample", "web-host", "ui-kit"), "copy-scope-boxes": ("pyrevit-sample", "web-host", "ui-kit"), "align-scope-box": ("pyrevit-sample", "web-host", "ui-kit"), "align-section-box": ("pyrevit-sample", "web-host", "ui-kit"), "level-pair": ("pyrevit-sample", "web-host", "ui-kit"), "add-finish-levels": ("pyrevit-sample", "web-host", "ui-kit"), "add-slab-levels": ("pyrevit-sample", "web-host", "ui-kit"), "3d-by-selection": ("pyrevit-sample", "web-host", "ui-kit"), "3d-by-workset": ("pyrevit-sample", "web-host", "ui-kit"), "3d-by-scope-box": ("pyrevit-sample", "web-host", "ui-kit"), "material-legend": ("pyrevit-sample", "web-host", "ui-kit"), "legend-labels": ("pyrevit-sample", "web-host", "ui-kit"), "type-mark-sync": ("pyrevit-sample", "web-host", "ui-kit"), "materials-batch": ("pyrevit-sample", "web-host", "ui-kit"), "auto-tag": ("pyrevit-sample", "web-host", "ui-kit"), "custom-spot-elevation": ("pyrevit-sample", "web-host", "ui-kit"), "tag-doctor": ("pyrevit-sample", "web-host", "ui-kit"), "pattern-studio": ("pyrevit-sample", "web-host", "ui-kit"), "bim-help": ("pyrevit-sample", "ui-kit"), "reload-pyrevit": ("pyrevit-sample",)}
 ASSET_SLOTS = ("wordmark", "symbol")
 ASSET_VARIANTS = ("light", "inverse")
 ASSET_FORMATS = ("svg", "png")
@@ -43,6 +43,11 @@ BRANCH_COMPONENT = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 HTTPS_URL = re.compile(r"^https://[^\s<>\"'`]+$")
 EMAIL = re.compile(r"^[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")      # it goes into a mailto: address as it is
 CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+# What a firm gets that doesn't answer. The kit's standards.py has the same rules for a project's own answers.
+LEVEL_STANDARDS = {"finish_name": "{floor} FFL", "slab_name": "{floor} TOS", "finish_head": "AFF", "slab_head": "TOS", "distance_parameter": "Finish Floor Offset", "workset": "Shared Levels and Grids"}
+_ANY, _WORD = r"[^\\:{}\[\]|;<>?`~]", r"[^\\:{}\[\]|;<>?`~\s\-_.,]"       # what Revit allows in a name, and what of it can tell two names apart
+LEVEL_NAME = re.compile(r"{0}*{1}{0}*\{{floor\}}{0}*|{0}*\{{floor\}}{0}*{1}{0}*".format(_ANY, _WORD))
+REVIT_NAME = re.compile(_ANY + "+")
 
 
 @dataclass(frozen=True)
@@ -108,6 +113,13 @@ class Governance:
 
 
 @dataclass(frozen=True)
+class RevitStandards:
+    """What the firm's levels are called in Revit, and where levels and grids belong: a value for each key of LEVEL_STANDARDS."""
+
+    levels: dict[str, str] = field(default_factory=lambda: dict(LEVEL_STANDARDS))
+
+
+@dataclass(frozen=True)
 class FirmConfig:
     schema_version: int
     profile_id: str
@@ -123,6 +135,7 @@ class FirmConfig:
     surfaces: tuple[str, ...]
     maintainers: tuple[Maintainer, ...]
     governance: Governance = Governance(0, True)
+    revit_standards: RevitStandards = field(default_factory=RevitStandards)
     extensions: dict[str, Any] = field(default_factory=dict)
 
 
@@ -262,7 +275,7 @@ def validate_config(data: Any, source: str, diags: Diagnostics) -> FirmConfig | 
         data,
         "",
         ("schema_version", "profile", "identity", "technical", "brand", "appearance", "surfaces", "maintainers"),
-        ("$schema", "governance"),  # $schema: editor hint for schemas/firm-config.v1.schema.json
+        ("$schema", "governance", "revit_standards"),  # $schema: editor hint for schemas/firm-config.v1.schema.json
     )
     if top is None:
         return None
@@ -281,6 +294,7 @@ def validate_config(data: Any, source: str, diags: Diagnostics) -> FirmConfig | 
     surfaces = _surfaces(r, top.get("surfaces"))
     maintainers = _maintainers(r, top.get("maintainers"))
     governance = _governance(r, top.get("governance"), len(maintainers))
+    revit_standards = _revit_standards(r, top.get("revit_standards", {}))
 
     errors_after = len([d for d in diags.items if d.severity == "error"])
     if errors_after > errors_before:
@@ -302,6 +316,7 @@ def validate_config(data: Any, source: str, diags: Diagnostics) -> FirmConfig | 
         surfaces=surfaces,
         maintainers=maintainers,
         governance=governance,
+        revit_standards=revit_standards,
         extensions={k: v for k, v in top.items() if k.startswith("x-")},
     )
 
@@ -553,3 +568,20 @@ def _governance(r: _Reader, value: Any, maintainer_count: int) -> Governance:
             "List the other reviewers as maintainers or lower required_approvals.",
         )
     return Governance(approvals, "required_approvals" not in obj)
+
+
+def _revit_standards(r: _Reader, value: Any) -> RevitStandards:
+    """What isn't answered is Formwork's own answer."""
+    p = "/revit_standards/levels"
+    obj = r.obj(value, "/revit_standards", (), ("levels",)) or {}
+    answers = r.obj(obj.get("levels", {}), p, (), tuple(LEVEL_STANDARDS)) or {}
+    levels = dict(LEVEL_STANDARDS)
+    for key in LEVEL_STANDARDS:
+        is_name = key.endswith("_name")
+        found = r.text(answers, key, p, max_length=80, required=False, pattern=LEVEL_NAME if is_name else REVIT_NAME,
+                       rule="a name with {floor} once and a word beside it, such as {floor} FFL, with no other { or }, and none of \\ : [ ] | ; < > ? ` ~" if is_name else "a name without \\ : { } [ ] | ; < > ? ` ~")
+        if found is not None:
+            levels[key] = found
+    if levels["finish_name"].lower() == levels["slab_name"].lower():
+        r.diags.error("config.level-names-alike", r.loc(p + "/slab_name"), "Both levels of a floor would be called {!r}.".format(levels["slab_name"]), "Give the finish level and the slab level different names.")
+    return RevitStandards(levels)

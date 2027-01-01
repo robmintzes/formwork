@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-add-slab-levels] {{ tab_display }} levels
+
+## [TB-{{ tab_id }}-add-slab-levels-levels] Levels Panel
+
+```yaml
+tools:
+  - id: add-slab-levels
+    display_name: Add Slab Levels
+    type: PushButton
+    category: levels
+    risk: Medium
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Give finish levels the firm's name and head, and add the slab level below each. Levels that are there never move.
+    source_path: {{ button_path }}
+```

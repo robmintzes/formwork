@@ -259,3 +259,10 @@ generated firm's **Annotation** panel. It requires `web-host`, `ui-kit` and `pyr
 `formwork_engine/templates/spot_elevation/`; the generated bundle is `CustomSpotElevation.pushbutton` in
 `extensions/<extension>.extension/<tab>.tab/Annotation.panel`. It makes one spot elevation, and adds a label to the family of its symbol
 when the user chose one that isn't there; live Revit verification is required before production use.
+
+## Generated tool registration: Level Pair, Add Finish Levels and Add Slab Levels
+
+The opt-in `level-pair`, `add-finish-levels` and `add-slab-levels` surfaces register `level-pair` (Level Pair), `add-finish-levels` (Add Finish Levels) and `add-slab-levels` (Add Slab Levels; all three PushButtons, levels, Medium risk, sandbox)
+in the generated firm's **Levels** panel. They require `web-host`, `ui-kit` and `pyrevit-sample`. Their source templates are `formwork_engine/templates/level_tools/`; the generated bundles are `LevelPair.pushbutton`,
+`AddFinishLevels.pushbutton` and `AddSlabLevels.pushbutton` in `extensions/<extension>.extension/<tab>.tab/Levels.panel`. They make and rename levels in a single undoable step, and never move one that is there. Names come from
+`revit_standards` in `firm.json`, or from the project; live Revit verification is required before production use.

@@ -20,6 +20,7 @@ const STEPS = [
   { id: 'logos', title: 'Logos' },
   { id: 'color', title: 'Color and type' },
   { id: 'components', title: 'Components' },
+  { id: 'standards', title: 'Revit standards' },
   { id: 'preview', title: 'Preview' },
   { id: 'generate', title: 'Generate' },
 ];
@@ -1010,6 +1011,9 @@ const SURFACES = [
   ['copy-scope-boxes', 'Copy Scope Boxes', 'Copies scope boxes from linked models into the project. Requires the web tool host and the tool UI kit.'],
   ['align-scope-box', 'Align Scope Box', 'Turns a scope box in plan until it is in line with a wall, a grid, a line, an edge or a face, also in a linked model. Requires the web tool host and the tool UI kit.'],
   ['align-section-box', 'Align Section Box', 'Turns the section box of a 3D view in the same way. Requires the web tool host and the tool UI kit.'],
+  ['level-pair', 'Level Pair', 'Makes a new finish level and the slab level below it, named as you say under Revit standards, with the extents of a level that is there. Requires the web tool host and the tool UI kit.'],
+  ['add-finish-levels', 'Add Finish Levels', 'Gives slab levels your names and heads, and adds the finish level above each. Takes levels from linked models, too. Requires the web tool host and the tool UI kit.'],
+  ['add-slab-levels', 'Add Slab Levels', 'The same the other way around: finish levels are there, and get the slab level below them. Requires the web tool host and the tool UI kit.'],
   ['3d-by-selection', '3D by Selection', 'Makes a 3D view with a section box around what is selected, also in linked models, and opens it. Requires the web tool host and the tool UI kit.'],
   ['3d-by-workset', '3D by Workset', 'Makes a 3D view for each workset you check. After EF-Tools, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
   ['3d-by-scope-box', '3D by Scope Box', 'Makes a 3D view for each scope box you check, with a section box in the same place. It is one tool with 3D by Workset, so it is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
@@ -1086,7 +1090,73 @@ function renderComponents(root) {
   refreshInlineDiagnostics();
 }
 
-/* ---- step 7: preview ------------------------------------------------------- */
+/* ---- step 7: revit standards ------------------------------------------------ */
+
+/* What Formwork takes for each when the firm doesn't answer: LEVEL_STANDARDS in config.py. */
+const LEVEL_FIELDS = [
+  ['finish_name', 'Name of a finish level', '{floor} FFL', '{floor} is where the name of the floor goes, such as Level 2. It has to be in here once.'],
+  ['slab_name', 'Name of a slab level', '{floor} TOS', 'The structural level below the finish. {floor} again, and other words than above.'],
+  ['finish_head', 'Head of a finish level', 'AFF', 'A word in the name of the level type (the head) that finish levels get.'],
+  ['slab_head', 'Head of a slab level', 'TOS', 'The same for slab levels.'],
+  ['distance_parameter', 'Global parameter for the distance', 'Finish Floor Offset', 'How far a slab is below its finish, in the project or its template. A project without one can choose another, make one, or do without.'],
+  ['workset', 'Workset for levels and grids', 'Shared Levels and Grids', 'Where new levels go in a workshared project.'],
+];
+const LEVEL_EXAMPLE = 'Level 2';
+
+function levelAnswer(key) {
+  const value = getIn(app.firm, ['revit_standards', 'levels', key]);
+  return typeof value === 'string' && value.trim() ? value.trim() : LEVEL_FIELDS.find((field) => field[0] === key)[2];
+}
+
+/* What both levels of a floor are called, or null while a name is wrong: then an example would be, too. */
+function levelNames() {
+  const names = ['finish_name', 'slab_name'].map(levelAnswer);
+  const fits = (name) => {
+    const rest = name.split('{floor}');
+    return rest.length === 2 && /[^\s\-_.,]/.test(rest.join('')) && !/[\\:{}[\]|;<>?`~]/.test(rest.join(''));
+  };
+  if (!names.every(fits) || names[0].toLowerCase() === names[1].toLowerCase()) return null;
+  return names.map((name) => name.replace('{floor}', LEVEL_EXAMPLE));
+}
+
+function renderStandards(root) {
+  append(root, pageHead('Revit standards', 'How your firm names its levels, and where it keeps levels and grids. The tools for levels and grids follow this. Leave a field blank to take what is shown in gray. A project that does it differently can change it in Revit, for everybody who works in it.'));
+  const example = h('p', { class: 'help' });
+  const showExample = () => {
+    const names = levelNames();
+    example.hidden = !names;
+    example.textContent = names ? 'A floor in Revit: ' + names[0] + ', and below it ' + names[1] + '.' : '';
+  };
+  root.append(h('h3', { text: 'Levels and grids' }));
+  for (const [key, label, standard, help] of LEVEL_FIELDS) {
+    const path = ['revit_standards', 'levels', key];
+    root.append(textField({
+      label,
+      help,
+      value: getIn(app.firm, path),
+      pointer: '/' + path.join('/'),
+      maxlength: 80,
+      placeholder: standard,
+      onInput: (value) => {
+        if (value.trim() === '') {
+          deleteIn(app.firm, path);
+          for (const parent of [['revit_standards', 'levels'], ['revit_standards']]) {
+            const left = getIn(app.firm, parent);
+            if (isObj(left) && Object.keys(left).length === 0) deleteIn(app.firm, parent);
+          }
+        } else setIn(app.firm, path, value);
+        touch('firm');
+        showExample();
+      },
+    }).root);
+    if (key === 'slab_name') root.append(h('div', { class: 'field' }, example));
+  }
+  showExample();
+  navRow(root);
+  refreshInlineDiagnostics();
+}
+
+/* ---- step 8: preview ------------------------------------------------------- */
 
 function renderPreview(root) {
   append(root, pageHead('Preview', 'Validate the draft and look at the generated HTML guide.'));
@@ -1094,6 +1164,11 @@ function renderPreview(root) {
     h('strong', { text: 'Approximation. ' }),
     'The browser preview approximates web surfaces only. Native WPF rendering must be checked with specimens/wpf/show-specimen.ps1 in the generated workspace.'));
 
+  const names = levelNames();
+  if (names) {
+    root.append(h('p', { class: 'help', text: 'Levels in Revit: ' + names[0] + ' over ' + names[1] + '. Heads with ' + levelAnswer('finish_head') + ' and ' + levelAnswer('slab_head') +
+      ' in their name. Global parameter ' + levelAnswer('distance_parameter') + '. Workset ' + levelAnswer('workset') + '.' }));
+  }
   const validateButton = h('button', { type: 'button', class: 'btn', text: 'Validate now', on: { click: () => { setStatus('Validating...', 'info'); runValidate().then(report => setStatus('Validation ' + report.outcome + '.', report.outcome === 'pass' ? 'ok' : 'error')).catch(showError); } } });
   root.append(h('p', null, validateButton));
   const body = h('div');
@@ -1134,7 +1209,7 @@ function renderPreview(root) {
   navRow(root);
 }
 
-/* ---- step 8: generate ------------------------------------------------------ */
+/* ---- step 9: generate ------------------------------------------------------ */
 
 const ACTION_ORDER = ['conflict', 'create', 'update', 'adopt', 'delete', 'forget', 'skip', 'unchanged'];
 
@@ -1328,6 +1403,7 @@ const RENDERERS = {
   logos: renderLogos,
   color: renderColour,
   components: renderComponents,
+  standards: renderStandards,
   preview: renderPreview,
   generate: renderGenerate,
 };
