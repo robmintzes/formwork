@@ -91,13 +91,17 @@ def wrong_parameter(host):
     revit_levels.GlobalParameter(host.doc, "Finish Floor Offset", "Text", 1.0)
 
 
-def newer_record(host):
+def broken_record(host):
+    newer_record(host, "?")
+
+
+def newer_record(host, text='{"version": 99, "changed": 1, "levels": {}}'):
     """The project has a record that a newer version of the toolbar has saved."""
     standards = host.module.standards
     standards.write(host.doc, dict(standards.FIRM, finish_name="{floor} FIN"), [])
     for element in host.doc.stored:
         for entity in element.entities.values():
-            entity.values["text"] = '{"version": 99, "changed": 1, "levels": {}}'
+            entity.values["text"] = text
 
 
 def hold_record(host):
@@ -117,7 +121,7 @@ def parameters(host):
 
 
 CONTROLS = {function.__name__: function for function in (rename, only, head, close_project, warn, central_is_gone, no_copy_monitor, posted_copy_monitor, pick_next, no_head, plan_view, wrong_parameter,
-                                                        newer_record, hold_record, record, levels, parameters)}
+                                                        newer_record, broken_record, hold_record, record, levels, parameters)}
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
 HELPERS = r'''
@@ -396,7 +400,7 @@ assert.equal(runLabel(), "Rename 2 levels, add 1"); assert.ok(!locked(run()));
     def test_the_other_level_can_be_renamed_or_there_already(self):
         self.run_page(r'''
 await open();
-assert.equal(rows()[2], "Level 3 TOS → becomes Level 3 SSL | Renamed to Level 3 FIN, at 26' - 4\"");
+assert.equal(rows()[2], "Level 3 TOS → becomes Level 3 SSL | Level 3 FFL becomes Level 3 FIN, at 26' - 4\"");
 assert.equal(runLabel(), "Rename 4 levels, add 4");
 ''', "own")
         self.run_page(r'''
@@ -467,7 +471,7 @@ assert.equal($("floor").getAttribute("aria-invalid"), null); assert.equal($("hei
         self.run_page(r'''
 await open();
 type("floor", "Level 3"); await wait(150); await serve();
-assert.equal(note(), "There is a level Level 3 TOS already."); assert.ok(danger() && !hint(), "even before a height is typed");
+assert.equal(note(), "This floor has a level Level 3 TOS already. To add its other one, use Add Finish Levels or Add Slab Levels."); assert.ok(danger() && !hint(), "even before a height is typed");
 assert.equal($("floor").getAttribute("aria-invalid"), "true");
 type("floor", "Level 5"); type("height", "abc"); await wait(150); await serve();
 assert.equal(note(), "abc is not a height."); assert.ok(danger()); assert.equal($("height").getAttribute("aria-invalid"), "true");
@@ -765,9 +769,27 @@ await open();
 assert.equal($("names-words").textContent, "Named as at BIMxBert: Level 2 FFL, Level 2 TOS. This project has names of its own that a newer version of this toolbar has saved. The ones of BIMxBert are used.");
 ''', setup=[("newer_record",)])
 
+    def test_names_that_cant_be_read_can_be_saved_anew(self):
+        self.run_page(r'''
+await open();
+assert.ok(/can't be read/.test($("names-words").textContent));
+tap($("btn-names")); assert.ok(shown("btn-back"));
+tap($("btn-save")); await serve("keep_names"); await serve();
+assert.equal($("names-words").textContent, "Named as at BIMxBert: Level 2 FFL, Level 2 TOS.");
+''', setup=[("broken_record",)])
+
 
 @unittest.skipUnless(NODE, "Node required")
 class RestTests(NodeCase):
+    def test_what_to_pin_is_said_before(self):
+        self.run_page(r'''
+await open();
+assert.ok(shown("loose")); assert.equal($("loose").textContent, "When Finish Floor Offset changes later, Revit decides which level of a floor moves. Pin those that have to stay.");
+''')
+        self.run_page(r'''
+await open(); type("typed", "4\""); await wait(150); await serve(); assert.ok(shown("loose")); tap($("make")); await serve(); assert.ok(!shown("loose"));
+''', "none")
+
     def test_heads_that_stay_are_one_quiet_note(self):
         self.run_page(r'''
 await open();
@@ -884,7 +906,7 @@ await open();
 const before = rows();
 await control("central_is_gone");
 tap(run()); await serve("execute");
-assert.equal(note(), "The central model doesn't answer, so nobody can tell who has these levels. Try again later."); assert.ok(danger());
+assert.equal(note(), "The central model doesn't answer, so nobody can tell who is editing what. Try again later."); assert.ok(danger());
 assert.deepEqual(rows(), before);
 assert.ok(!$("main-body").inert && !locked(run()));
 assert.equal(spoken[spoken.length - 1], note());

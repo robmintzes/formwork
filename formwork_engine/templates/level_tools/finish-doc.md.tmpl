@@ -17,7 +17,7 @@ Select slab levels. Each gets your firm's name and head for a slab level, and a 
   in Undo.
 - **The distance** between the two levels comes from a global parameter, such as Finish Floor Offset. The new levels are tied to it by a dimension in this view, so that they follow when it changes. A project without one can use another
   global parameter, have one made, or do with a distance that you type. Then the levels aren't tied to each other.
-- **When the global parameter changes later,** Revit decides which level of a floor moves. Pin the one that has to stay.
+- **When the global parameter changes later,** Revit decides which level of a floor moves. Pin the one that has to stay. The window says so when it isn't pinned.
 - **A level that is there never moves.** The tool looks again at the heights of all levels in the project when it is done, and takes everything back when one is another.
 - **Heads:** a level gets the head that has the firm's word in its name, such as AFF. When a project has none, or several, or only one that measures from another point, the level keeps the head that it has, and the window says so.
 - **Linked models:** levels of a linked model can be picked, too. The new ones here don't monitor them. When you want that, use Revit's own Copy/Monitor first, and then this tool on the levels that it makes.
