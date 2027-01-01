@@ -1172,6 +1172,46 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Verification:** `tests/test_tag_doctor_rules.py` and `tests/test_tag_doctor_owners.py`; `tests/test_tag_doctor_run.py` on a stand-in for Revit; `tests/test_tag_doctor_page.py`; its Python but the
   window on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
 
+## R30 - Sheet Export (2026-12-30)
+
+- **Authorization:** Rob, 2026-12-30 ("absolutely yes"). MIT: no third-party code in it.
+- **Source checkout:** `design-technology`, commit `59d4294a00abc9bcef94b193bee0c85322c6af7f`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R30). SHA-256:
+  - `script.py`: `bfe65501a687323d59f1250861dd7441ab85dcbbe96ae46f0e0f4f88fc45ec49`
+  - `adaptive_export_core.py`: `38f70a4214c8216e7db2ef9fd70e662d2d30567e07f01f749a9af9b973892e6d`
+  - `adaptive_export_hang.py`: `581bdcddf268f0872247ecaf26bdfb5f75e4e6096b22385aea21188cf1b5ea8e`
+  - `adaptive_export_preflight.py`: `cd7604f10f8d4ed020a6f762211b96d649cd5b7f9289017fa547392c37b9b51c`
+  - `adaptive_export_runtime.py`: `730ab9c049d35d2e0801593ec7d30e6c89071438f46af0f4e64276568931b304`
+  - `adaptive_export_ui.html`: `cbecb95168acb73c8db09b9dc285897b9a64495af0cfc439d513c5764ebe61f7`
+- **Kept:** the open sheet, a set or a choice; PDF, DWG or both with the project's saved setups; names from any parameter, checked before anything is written; single names typed over; raster for a sheet, and by itself when
+  vector fails; one DWG for each sheet; a combined PDF, also without single ones; a Stop between two files; giving up a format after three alike errors; the report; the note that tells after a freeze which sheet it was; folder and raster sheets
+  remembered for each project.
+- **Kept, because it was learned in Revit there** (2025) and is in no documentation: `FileName` only counts with `Combine`, and one sheet for each call makes that harmless; without it a `/` in a sheet's name fails; a page can't
+  send a Stop while a call runs, so a run goes step by step; how a frozen Revit's journal ends; which files Revit writes beside a DWG.
+- **Not taken:** qpdf, which the source ships, and its way out through a Python with PyPDF2 (ADR 0005: no programs of others). Combining is written anew: it copies pages byte for byte, and refuses a file that it doesn't understand
+  completely. It was checked against qpdf 12.3 and MuPDF with 185 PDFs that Revit has made and about 520 of other programs, on Rob's computer; none of those files is in this repository.
+- **Not taken, because it never worked:** raster by the settings of a view. The source reads `View.GraphicDisplayOptions` and `DisplayStyle.Raytrace`, which Revit 2022 to 2027 don't have, and hides the error. No sheet was ever set to raster by
+  it. Revit itself makes a picture of the views that need it.
+- **Changed, for other firms:** names and the standard setups are in `settings.json`, which a firm replaces. Rockwell's Aconex and ISO 19650 parameters and its "RG Plan" setup are not in it; the guide shows how to add such ones.
+- **Changed, because a file could get lost or be the wrong one:**
+  - **No file from before is deleted or written over.** Every file is made in a working folder of its own and looked at there. One that is in its place moves to `_Export Reports/Replaced <when>` and stays there. Rob decided that on
+    2026-12-31, after three reviews had each found another way to lose a file that was hidden while a new one took its place, and deleted then. The source deletes a DWG first and then exports, and takes the only DWG that is new
+    in the folder for the sheet's.
+  - A DWG and the files that Revit writes with it take their places together or not at all. A note says before what is going to happen. After a freeze, the window says what is where, and moves nothing.
+  - Nothing is replaced that the window hasn't said: not a file that comes into the folder or is changed while the run goes on, and beside a DWG only what the list has named.
+  - The combined PDF is made from what Revit has written, as the run goes, on the user's own computer, and compared after it was copied. The source reads the files again from the folder, hours later. One that lacks a sheet is
+    called "incomplete" and never replaces another one.
+  - Single PDFs that nobody wants to have are made on the user's own computer and never get into the folder. In the source they replace those that are there, and are deleted then. When the combined one lacks a sheet, they go into a
+    new folder of their own.
+  - Only what the window has shown is exported, and a sheet that is renamed or revised while it runs is left out.
+- **No `uuid` in it:** in IronPython it brings `ctypes`, which has harmed Revit on .NET 10 (found there, 2026-10-10).
+- **Changed in the run:** what is on the sheets is looked up in short steps and not in one call. Errors count as alike without the names in them. A path that is too long for Windows is said before the run. A setup that says raster stays
+  raster. Working folders that a frozen Revit left are put away the next time. A file that a virus scanner has for a moment is tried again. Sheets are in the order that people count in.
+- **Changed in the window:** the statistics and the log are gone; each file's result is in the list. The report has all of it, in a folder of its own, always: it names folders and errors, and what is beside it goes to clients.
+  CAD and point clouds are named once for all sheets and not in each row.
+- **Verification:** `tests/test_sheet_export_combine.py`, `tests/test_sheet_export_names.py`; `tests/test_sheet_export_run.py` on a stand-in for Revit that writes real PDFs; `tests/test_sheet_export_page.py`; its Python on
+  pyRevit's IronPython on both .NET runtimes, with the real file system. **The port has not been run in Revit.**
+
 ## R31 - Align Scope Box and Align Section Box (2026-12-30)
 
 - **Authorization:** Rob, 2026-12-30. MIT: no third-party code in it.
@@ -1300,7 +1340,7 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R29 and R31 to R36, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R36, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

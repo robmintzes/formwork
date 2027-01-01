@@ -111,6 +111,7 @@ none has had its live Revit check.
 | `custom-spot-elevation` | Annotation | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `legend-labels` | Annotation | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `pattern-studio` | Materials | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
+| `sheet-export` | Output | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `bim-help` | Support | `pyrevit-sample`, `ui-kit` | MIT |
 | `reload-pyrevit` | Support | `pyrevit-sample` | GPL-3.0-only |
 

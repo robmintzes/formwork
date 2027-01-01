@@ -1,0 +1,16 @@
+# [TB-{{ tab_id }}-sheet-export] {{ tab_display }} sheets as files
+
+## [TB-{{ tab_id }}-sheet-export-output] Output Panel
+
+```yaml
+tools:
+  - id: sheet-export
+    display_name: Sheet Export
+    type: PushButton
+    category: output
+    risk: Medium
+    requires_confirmation: true
+    lifecycle_stage: sandbox
+    description: Export sheets to PDF, DWG or both, with every file name checked first, and combine the PDFs. Changes nothing in the project. Files of the same name in the chosen folder are replaced, and the old ones kept in a folder beside them.
+    source_path: {{ button_path }}
+```

@@ -168,7 +168,7 @@
       "type": "array",
       "minItems": 1,
       "uniqueItems": true,
-      "items": {"enum": ["pyrevit-sample", "wpf-specimen", "html-guide", "governance", "mcp-bridge", "ui-kit", "web-host", "array-along-path", "spline-to-arcs", "segment-slicer", "curve-boolean", "inplace-to-loadable", "replace-element", "copy-filters", "renumber-along-path", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "align-scope-box", "align-section-box", "level-pair", "add-finish-levels", "add-slab-levels", "own-grids-levels", "3d-by-selection", "3d-by-workset", "3d-by-scope-box", "material-legend", "legend-labels", "type-mark-sync", "materials-batch", "auto-tag", "tag-doctor", "custom-spot-elevation", "pattern-studio", "bim-help", "reload-pyrevit", "revit-addin", "python-app", "web-app"]}
+      "items": {"enum": ["pyrevit-sample", "wpf-specimen", "html-guide", "governance", "mcp-bridge", "ui-kit", "web-host", "array-along-path", "spline-to-arcs", "segment-slicer", "curve-boolean", "inplace-to-loadable", "replace-element", "copy-filters", "renumber-along-path", "grid-bubbles", "crop-adjust", "copy-scope-boxes", "align-scope-box", "align-section-box", "level-pair", "add-finish-levels", "add-slab-levels", "own-grids-levels", "3d-by-selection", "3d-by-workset", "3d-by-scope-box", "material-legend", "legend-labels", "type-mark-sync", "materials-batch", "auto-tag", "tag-doctor", "custom-spot-elevation", "pattern-studio", "sheet-export", "bim-help", "reload-pyrevit", "revit-addin", "python-app", "web-app"]}
     },
     "revit_standards": {
       "description": "What the firm's levels are called in Revit, and where levels and grids belong. Whatever isn't here is Formwork's own answer.",

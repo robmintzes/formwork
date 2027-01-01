@@ -1,0 +1,93 @@
+# Sheet Export
+
+On the ribbon: **{{ tab_display }} / {{ panel_display }} / Sheet Export**.
+
+Exports sheets to PDF, DWG or both. It shows every file name before anything is written, goes on when a sheet fails, and can make one combined PDF. It changes nothing in the project.
+
+## Use it
+
+1. **Sheets.** Take the open sheet, all sheets, or a sheet set from Revit, or check the ones you want. A set keeps its own order (in Revit 2022, which doesn't tell it, sheets go by number).
+2. **Files.** Choose PDF, DWG or both, and the folder. One that isn't there yet is made. Choose one of the PDF and DWG setups that are saved in the project, or Revit's own settings.
+3. **File names.** Choose how files are named, or write your own: `{Sheet Number} - {Sheet Name}`, `{Current Revision}`, `{project:Project Number}`, `{date:%Y-%m-%d}` (the date, as 2026-12-30). Any parameter
+   of the sheet or of the project's information works. You can also type over a single name in the list. With both formats, a name that you type for one goes for the other, too. The window doesn't keep typed names
+   for the next time.
+4. **Look through the list, and at the folder.** A sheet with a problem says what it is, and nothing is written until all of them have a good name.
+5. **Save the project,** then press **Export**.
+
+Revit doesn't react while it exports. The window shows which sheet it is at, and about how long the rest takes. **Stop** takes effect after the file that Revit is working on. What was exported stays. **Close** does
+the same, and then you close the window again.
+
+## Good to know
+
+- **Where files go:** with both formats, PDFs into a folder `PDF` and DWGs into a folder `DWG`, unless you uncheck that.
+- **A file with the same name is replaced, and the old one is kept.** It moves to `_Export Reports\Replaced 2026-12-31 1430` in the same folder, under its own name. The result says where, and how large all of them are.
+  The tool never deletes them: do that yourself when you don't need them anymore. An old file only moves when the new one is complete. When an export fails, it is still in its place.
+- **These are never replaced:** a file that is open in another program or read-only, one that has come into the folder since the list was made, and one that somebody has changed since then. The result says which.
+- **In Autodesk Docs, OneDrive and the like,** the new file may start a history of versions of its own, because the old one has moved. If you need one history, export into an empty folder and upload the files from there.
+- **Characters that Windows forbids** become a dash in the file's name. The sheet keeps its name, and so does its title block.
+- **Raster** makes a PDF from a picture instead of lines, which Revit calls vector. It is larger and less sharp, but it works for a sheet that fails or freezes. When a sheet fails, the tool tries raster by itself and says so. Which sheets
+  you set to raster is remembered for the project, and so is the folder.
+- **One DWG for each sheet** draws the views and links into the sheet's DWG. Without it, each of them also becomes a DWG of its own, which the sheet's DWG refers to. Send all of them together. The DWG and what
+  belongs to it are replaced together or not at all. The list names the files that Revit may replace beside it. When two sheets come with different files of the same name, such as two pictures, the second sheet fails and
+  says so: export it into a folder of its own.
+- **The combined PDF** has the sheets in the order of the list. When a sheet is missing in it, it is called "Tower Combined incomplete", so that it never replaces a complete one.
+- **Only the combined PDF:** the single ones are made on your own computer and never get into the folder. Single PDFs that are there from before stay as they are. When the combined one can't be made or lacks a sheet, or
+  when you press Stop, the single ones go into a new folder, `Single PDFs 2026-12-31 1430`.
+- **What it deletes:** nothing but what it has made itself: its working folders, whose names begin with `.fw-`, and what it keeps on your computer while the combined PDF is made.
+- **A sheet that is renamed or gets another revision while the export runs** is left out, because its file would have the wrong name. The result says so.
+- **Three files in a row that fail in the same way** end that format for this run, so that you don't wait for two hundred errors.
+- **Every run leaves a report** in the folder `_Export Reports`: a text to read, and a table for Excel. It names folders and errors, so don't send it with the files.
+- **If Revit freezes:** a large sheet can take many minutes, so wait if you can. If you end Revit in Task Manager, you lose what isn't saved, in all projects that are open. The next time you open the window in
+  this project, it says which sheet it was, and sets it to raster if that can help. What was half written is deleted. If files were taking their places just then, it says which are new, which are as before, which are
+  missing, and where the old ones are. It doesn't move any of them by itself, because somebody could have put them right since.
+- **CAD or a point cloud on a sheet** is no error. It is what usually makes a sheet slow, and the first thing to look at when one freezes.
+
+## For developers
+
+Generated by the `sheet-export` surface. Medium risk, because it replaces files; sandbox until the live check below. It is a port of Sheet Export by Rockwell Group Design Technology.
+
+**Your firm's settings** are one file, `settings.json` in the tool's folder: how files can be named, and the PDF and DWG setups that are your standard. The standard ones are chosen by themselves in a project that
+has them.
+
+1. Copy `{{ button_path }}/settings.json` to `firm/overrides/{{ button_path }}/settings.json` in your workspace.
+2. Change it. The first name in the list is the one that the window opens with. For a client that uses Aconex, and for ISO 19650, it could be this, with the names of your own parameters:
+
+   ```json
+   {
+     "names": [
+       {"name": "Number and name", "template": "{Sheet Number} - {Sheet Name}"},
+       {"name": "Aconex", "template": "{sheet:Aconex Number}"},
+       {"name": "ISO 19650", "template": "{project:ISO Project}-{project:ISO Originator}-{sheet:ISO Volume}-{sheet:ISO Level}-{sheet:ISO Type}-{sheet:ISO Role}-{Sheet Number}"}
+     ],
+     "pdf_setup": "Office Full Size",
+     "dwg_setup": "Office Standard"
+   }
+   ```
+
+3. Render the workspace again.
+
+Without Revit: `{{ ns }}_export_names.py` plans the files, `_combine.py` puts PDFs together, `_files.py` moves files to their places, `_records.py` keeps a note of the file that Revit works on, and `_run.py` goes through
+a run step by step. `_reader.py` reads the project, `_writer.py` has Revit export, and `script.py` has the window's calls.
+
+**The combined PDF is made without another program.** `_combine.py` copies the pages with all that they need, byte for byte, and refuses a file that it doesn't understand completely: one with a password, layers, form
+fields or a damaged list of objects. Bookmarks and named places aren't kept; the PDFs of single sheets have none.
+
+**Files on their way:** the working folder of a file is beside its place, because on the same drive a file moves in one step. Every move is one that Windows refuses when something is in the place already, so nothing can be
+written over. A file that is in the way only moves when its size and time are those that the list was made from. Before the first move, a note on this computer says what is going to happen, for all files that belong
+together. When a move fails, the others are taken back, but only files that nobody has touched since. The combined PDF is made in the user's own application data, copied into such a folder when it is done, and compared.
+
+**Live check before production,** with a project you can spare and an empty folder:
+
+- **PDF:** five sheets as vector, one of them with a `/` in its name; one as raster; the same with a saved setup, and with one that says raster; colors, line weights and page size against Revit's own export.
+- **DWG:** with a saved setup, one DWG for each sheet, and with views and links apart: does AutoCAD find all of them, though they were made in another folder? Sheets with pictures: do two of them write files of the
+  same name? What are the files called that Revit writes beside a DWG? Only those can be replaced in a second export whose names are the DWG's own, followed by a dash or a dot: does the list name them?
+- **Combined:** twenty sheets, opened in Acrobat, Bluebeam and a browser, and printed; in the order of a set; with a sheet that fails in the middle.
+- **Replacing:** the same export twice: is all of the first one in `_Export Reports\Replaced ...`? Once with a PDF open in Acrobat, and with a DWG open in AutoCAD; in a folder on a server, in OneDrive and in Desktop Connector.
+  In Desktop Connector and OneDrive: does the new file go on with the versions of the old one? Change a PDF in the folder between the list and the export: does it stay?
+- **Only the combined PDF,** with a sheet that fails: are the single ones in a folder of their own?
+- **Stop** after the third of ten sheets, and the close box while it runs: how long does each take, and does the window answer?
+- **Freezing:** end Revit in Task Manager in the middle of an export. Does the next window say which sheet it was, is the DWG from before still there or named in the notice, and is the working folder gone?
+- **An empty sheet as DWG:** is it larger than 4 KB? Anything smaller counts as cut off.
+- **While it runs:** can you click in Revit between two sheets, and what happens when you change to another project or close this one? A cloud model and a local copy of a central one.
+- **A large set:** a hundred sheets. How long does the list take, does the time that is left make sense, and how much memory does Revit use at the end?
+- Revit 2022 to 2027, and Revit in another language; light and dark icons.

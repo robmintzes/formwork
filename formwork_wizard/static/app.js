@@ -1026,6 +1026,7 @@ const SURFACES = [
   ['tag-doctor', 'Tag Doctor', 'Finds the tags that will print wrong before a set goes out, says why in a sentence, and helps to fix them. Requires the web tool host and the tool UI kit.'],
   ['custom-spot-elevation', 'Custom Spot Elevation', 'Places a spot elevation with a label that fits what is clicked, such as T.O. COUNTER. The labels are yours to change. Requires the web tool host and the tool UI kit.'],
   ['pattern-studio', 'Pattern Studio', 'Draws, checks and creates Revit fill patterns. Uses the pattern engine from pyRevit, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
+  ['sheet-export', 'Sheet Export', 'Exports sheets to PDF, DWG or both, with every file name checked before anything is written, and makes one combined PDF. Your firm sets how files are named. Requires the web tool host and the tool UI kit.'],
   ['bim-help', 'BIM Help', 'Starts a mail to your Revit support with the names of the project and the view in it, or opens your support page or a form for ideas. Requires the tool UI kit.'],
   ['reload-pyrevit', 'Reload', 'Reloads pyRevit so changed tools appear. Adapted from pyRevit, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the pyRevit sample.'],
   ['revit-addin', 'Revit add-in starter', 'C# add-in project (Revit 2025-2027) with a ribbon button and a read-only command that uses the same theme. Builds with the .NET SDK; no NuGet packages.'],

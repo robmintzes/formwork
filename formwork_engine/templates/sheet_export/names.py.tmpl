@@ -1,0 +1,313 @@
+# -*- coding: utf-8 -*-
+"""Sheet Export: which file each sheet goes to, and what stands in the way, without Revit.
+
+``plan`` answers what the page shows before anything is written. The run works from the same answer, so a file never gets another name than the one that was shown.
+"""
+from __future__ import absolute_import, division, print_function
+import bisect
+import datetime
+import json
+import ntpath
+import re
+
+__author__ = {{ author_literal }}
+
+FORMATS = "pdf", "dwg"
+TOKEN = re.compile(r"\{([^{}]*)\}")
+FORBIDDEN = re.compile(u"[<>:\"/\\\\|?*\x00-\x1f]+")
+RESERVED = re.compile(r"(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\.|$)", re.IGNORECASE)
+LONGEST = 259                   # characters that Windows lets a path have
+LONGEST_FOLDER = 220            # so that the report fits, too
+ON_THE_WAY = 11                 # what a path has more than that for a moment: files.py's working folder
+SHORT = re.compile(r"[^ .]{1,6}~[0-9]{1,6}$")           # what Windows itself calls a file with a long name, for old programs
+DATE_LETTERS = "aAbBcdHIjmMpSUwWxXyYZ%"                 # what stands after a % in a date. IronPython leaves any other out without a word
+REPORTS = "_Export Reports"
+REPLACED = u"Replaced {}"       # in there, where files from before go. With when the run began
+SINGLES = u"Single PDFs {}"     # where the single ones go when there should only have been the combined one, and it isn't complete
+WHEN = "%Y-%m-%d %H%M"
+LONG_WHEN = "2026-12-31 1430 2"         # the second one of a minute
+EXAMPLE = {"name": "Number and name", "template": "{Sheet Number} - {Sheet Name}"}
+MOST_PROJECTS = 200
+MOST_NAMED = 3
+
+try:
+    TEXT = (str, unicode)       # noqa: F821 - IronPython 2.7
+except NameError:
+    TEXT = (str,)
+
+
+# -- the firm's settings -----------------------------------------------------------------------------
+
+def settings_in(text):
+    """What ``settings.json`` says: {"names": [{"name", "template"}], "pdf_setup", "dwg_setup": the names of the setups that are the firm's standard, or ""}. Raises ValueError with a sentence."""
+    try:
+        found = json.loads(text)
+    except ValueError as error:
+        raise ValueError(u"settings.json of Sheet Export can't be read: {}".format(error))
+    names = found.get("names") if isinstance(found, dict) else None
+    if not isinstance(names, list) or not names or not all(isinstance(each, dict) and _is_text(each.get("name")) and _is_text(each.get("template")) for each in names):
+        raise ValueError(u"settings.json of Sheet Export needs \"names\", a list of {\"name\": ..., \"template\": ...}.")
+    setups = dict((key, found.get(key, u"")) for key in ("pdf_setup", "dwg_setup"))
+    if not all(isinstance(value, TEXT) for value in setups.values()):
+        raise ValueError(u"settings.json of Sheet Export needs the name of a setup, or \"\", for \"pdf_setup\" and \"dwg_setup\".")
+    return dict(setups, names=[{"name": each["name"].strip(), "template": each["template"].strip()} for each in names])
+
+
+def _is_text(value):
+    return isinstance(value, TEXT) and bool(value.strip())
+
+
+# -- what the page sends -----------------------------------------------------------------------------
+
+YES_OR_NO = {"one_dwg": True, "raster_all": False, "combine": False, "only_combined": False, "open_folder": True, "by_format": True}
+WORDS = "set", "folder", "template", "pdf_setup", "dwg_setup", "combined_name"
+
+
+def choices_in(sent):
+    """The page's choices, complete: {"sheets": [id], "set": name of the sheet set they are from, or "", "formats", "folder", "template", "pdf_setup", "dwg_setup", "one_dwg", "raster_all",
+    "raster": [id], "combine", "combined_name", "only_combined", "open_folder", "by_format", "typed": {id: {format: name}}}. Raises ValueError when they are something else."""
+    sent = {} if sent is None else sent
+    made = dict((key, sent.get(key, standard)) for key, standard in YES_OR_NO.items()) if isinstance(sent, dict) else {}
+    made.update((key, sent.get(key, u"")) for key in WORDS if made)
+    made.update((key, sent.get(key, [])) for key in ("sheets", "raster", "formats") if made)
+    typed = sent.get("typed", {}) if made else None
+    if (not made or not all(isinstance(made[key], bool) for key in YES_OR_NO) or not all(isinstance(made[key], TEXT) for key in WORDS)
+            or not all(isinstance(made[key], list) and all(isinstance(each, TEXT) for each in made[key]) for key in ("sheets", "raster", "formats")) or not isinstance(typed, dict)
+            or not all(isinstance(names, dict) and all(isinstance(name, TEXT) for name in names.values()) for names in typed.values())):
+        raise ValueError(u"Sheet Export can't use what the page sent. Close the window and open it again.")
+    made["formats"] = [each for each in FORMATS if each in made["formats"]]
+    return dict(made, folder=made["folder"].strip(), template=made["template"].strip(), typed=typed)
+
+
+# -- names -------------------------------------------------------------------------------------------
+
+def safe(text):
+    """A name that Windows takes for a file: what it forbids becomes a dash. "" when nothing is left of it."""
+    name = FORBIDDEN.sub(u"-", " ".join(text.split())).rstrip(". ")
+    return u"_" + name if RESERVED.match(name) else name
+
+
+def _changed(text):
+    """Whether a name isn't what was asked for, because Windows forbids that."""
+    return safe(text) != " ".join(text.split())
+
+
+def _value(token, sheet, value_of, now):
+    """(what stands for a token, why nothing does, or "")"""
+    kind, _, rest = token.partition(":")
+    kind, rest = kind.strip().lower(), rest.strip()
+    if not rest and kind in ("sheet number", "number", "sheet name", "name"):
+        return sheet["number" if "number" in kind else "name"], ""
+    if kind == "date":
+        letters = re.findall(r"%(.?)", rest)
+        try:
+            if all(letter and letter in DATE_LETTERS for letter in letters):
+                return now.strftime(str(rest or "%Y%m%d")), ""
+        except (ValueError, UnicodeError):
+            pass
+        return "", u"{{{}}} is not a way to write a date. Try {{date:%Y-%m-%d}}.".format(token)
+    where = ("sheet",) if kind == "sheet" and rest else ("project",) if kind == "project" and rest else ("sheet", "project")
+    name = rest if len(where) == 1 else token
+    found = [value_of(sheet["id"], each, name) for each in where]
+    if any(found):
+        return [value for value in found if value][0], ""
+    if not name:
+        return "", u"{} stands for nothing.".format("{" + token + "}")
+    if all(value is None for value in found):
+        return "", u"There is no {} parameter {}.".format("project" if where == ("project",) else "sheet", name)
+    return "", u"{} is empty.".format(name)
+
+
+def fill(template, sheet, value_of, now):
+    """(the name that a template makes for a sheet, [why it can't be used], whether it lost what Windows forbids)"""
+    problems = []
+
+    def value(found):
+        text, problem = _value(found.group(1).strip(), sheet, value_of, now)
+        if problem and problem not in problems:
+            problems.append(problem)
+        return text
+    text = TOKEN.sub(value, template)
+    name = safe(text)
+    return name, problems or ([] if name else [u"The template makes no name for this sheet."]), _changed(text)
+
+
+def _typed(names, form):
+    """What somebody typed for a file, without its ending, or ""."""
+    name = names.get(form, u"").strip()
+    return name[:-4].strip() if name.lower().endswith("." + form) else name
+
+
+def report_name(title, when, folder):
+    """What the report of a run is called, without its ending. A long title is cut, so that the path fits."""
+    room = LONGEST - len(ntpath.join(folder, u"Sheet Export  {}.csv".format(when)))
+    return u" ".join([u"Sheet Export", safe(title)[:max(0, room)].strip(), when])
+
+
+def some(words):
+    """A few of them, and how many more there are."""
+    return u", ".join(words[:MOST_NAMED]) + (u" and {} more".format(len(words) - MOST_NAMED) if len(words) > MOST_NAMED else u"")
+
+
+# -- the plan ----------------------------------------------------------------------------------------
+
+def folders(folder, formats, by_format):
+    """{"pdf", "dwg", "reports": where each goes}. Reports have a folder of their own, because what is beside them goes to a client."""
+    apart = by_format and len(formats) > 1
+    return dict([(form, ntpath.join(folder, form.upper()) if apart else folder) for form in FORMATS], reports=ntpath.join(folder, REPORTS))
+
+
+def is_whole(folder):
+    """Whether a folder says all of where it is: a drive and a path, or a server and a share."""
+    drive, rest = ntpath.splitdrive(folder.replace("/", "\\"))
+    return bool(drive) and (rest.startswith("\\") or drive.startswith("\\\\"))
+
+
+def is_alone(choices):
+    """Whether a run is to leave the combined PDF and no single ones."""
+    return choices["combine"] and choices["only_combined"] and "pdf" in choices["formats"]
+
+
+def _beside(name, order, there):
+    """[names of the files that are there from an earlier export with that DWG], as Revit calls them: what stands after the DWG's own name begins with a - or a dot. ``order`` are all that are there, sorted."""
+    found = []
+    for start in (name[:-4].lower() + "-", name[:-4].lower() + "."):
+        at = bisect.bisect_left(order, start)
+        while at < len(order) and order[at].startswith(start):
+            if there[order[at]][0] is not None and not order[at].endswith(".pdf"):
+                found.append(order[at])
+            at += 1
+    return found
+
+
+def plan(choices, sheets, value_of, there, now=None):
+    """What an export would write: {"ready", "problems": [what is in the way of all of it], "rows": [{"id", "number", "name", "files": {format: {"name", "path", "typed", "replaces"}},
+    "problems": [], "changed": whether a name lost what Windows forbids, "raster"}], "combined": {"name", "path", "replaces", "renamed"} or None, "folders", "replaces": how many files,
+    "files": how many, "blocked": how many sheets, "now": the time that dates are made from}. A row has "made", what the template makes for it, and the combined one "part": where it goes when a sheet is missing.
+    A DWG has "beside": [names of files that belong to the one that is there, and may be replaced, too]. "may_replace" is how many those are, and "approved" says for each file that this plan may replace which version
+    of it: {path in small letters: files.version_of}. A PDF that only goes into the combined one replaces nothing.
+
+    ``sheets`` are [{"id", "number", "name"}] in the order to export them, ``value_of(id, "sheet" or "project", name)`` a parameter's value, "" when it is empty and None when there is none, and
+    ``there(folder)`` is files.listing. ``typed`` names win over the template, and a sheet that has one doesn't need it: one that was typed for a single format goes
+    for the other one, too."""
+    now, forms, problems = now or datetime.datetime.now(), choices["formats"], []
+    if not sheets:
+        problems.append(u"Choose at least one sheet.")
+    if not forms:
+        problems.append(u"Choose PDF, DWG or both.")
+    if not choices["folder"]:
+        problems.append(u"Choose a folder.")
+    elif not is_whole(choices["folder"]):
+        problems.append(u"Give the whole path of the folder, from its drive on.")
+    into, rows, taken, approved, alone = folders(choices["folder"], forms, choices["by_format"]), [], {}, {}, is_alone(choices)
+    if max([len(each) for each in into.values()]) > LONGEST_FOLDER:
+        problems.append(u"The path of the folder is too long for Windows. Choose one that is nearer to the drive.")
+    if not choices["template"] and sheets:
+        problems.append(u"Choose how the files are named.")
+    raster = set(choices["raster"])
+    for sheet in sheets:
+        name, why, changed = fill(choices["template"], sheet, value_of, now) if choices["template"] else ("", [], False)
+        typed = dict((form, _typed(choices["typed"].get(sheet["id"], {}), form)) for form in forms)
+        one = ([each for each in typed.values() if each] + [u""])[0]
+        typed = dict((form, each or one) for form, each in typed.items())
+        changed = any(_changed(each) for each in typed.values()) or changed and not one
+        typed = dict((form, safe(each)) for form, each in typed.items())
+        row = dict(sheet, files={}, problems=[] if all(typed.values()) else why, made=name, changed=changed, raster=choices["raster_all"] or sheet["id"] in raster)
+        for form in forms:
+            own = typed[form] or name
+            path, is_inside = ntpath.join(into[form], own + "." + form), alone and form == "pdf"
+            replaces = bool(own) and not is_inside and _is_in_the_way(path, there(into[form]), into["reports"], approved, row["problems"])
+            row["files"][form] = {"name": own + "." + form if own else "", "path": path, "typed": bool(typed[form]), "replaces": replaces}
+            over = len(path) + (len(SINGLES.format(LONG_WHEN)) + 1 if is_inside else ON_THE_WAY) - LONGEST
+            if own and over > 0:
+                row["problems"].append(u"The path of the {} is too long for Windows, by {}.".format(form.upper(), over))
+            if SHORT.match(own):
+                row["problems"].append(u"Windows could take {} for another file.".format(own))
+            if own:
+                taken.setdefault(path.lower(), []).append(row)
+        rows.append(row)
+    for same in taken.values():
+        for row in same if len(same) > 1 else []:
+            others = [each["number"] for each in same if each is not row]
+            words = u"Sheet {} gets the same file name.".format(others[0]) if len(others) == 1 else u"{} other sheets get the same file name.".format(len(others))
+            row["problems"].append(words)
+    may_replace = set()                 # one can belong to two DWGs by its name
+    if "dwg" in forms:
+        found = there(into["dwg"])
+        order = sorted(found)
+        for row in rows:
+            file = row["files"]["dwg"]
+            beside = [name for name in (_beside(file["name"], order, found) if file["name"] else []) if ntpath.join(into["dwg"], name).lower() not in taken and not (
+                choices["one_dwg"] and name.endswith(".dwg"))]          # with all in one, Revit makes no DWGs beside it
+            file["beside"] = [found[name][1] for name in beside]
+            for name in file["beside"]:
+                _is_in_the_way(ntpath.join(into["dwg"], name), found, into["reports"], approved, row["problems"])
+            may_replace.update(beside)
+    for row in rows:                                        # what is so for both formats is said once
+        row["problems"] = [words for at, words in enumerate(row["problems"]) if words not in row["problems"][:at]]
+    combined = _combined(choices, into, taken, there, approved, problems) if choices["combine"] and "pdf" in forms and sheets else None
+    over = max(len(combined["path"]) + ON_THE_WAY, len(combined["part"]) + len(" 999")) - LONGEST if combined is not None else 0          # an incomplete one can get a number, too
+    if over > 0:
+        problems.append(u"The path of the combined PDF is too long for Windows, by {}.".format(over))
+    if combined is not None and SHORT.match(combined["name"][:-4]):
+        problems.append(u"Windows could take {} for another file.".format(combined["name"][:-4]))
+    blocked = len([row for row in rows if row["problems"]])
+    return {"ready": not problems and not blocked, "problems": problems, "rows": rows, "combined": combined, "folders": into, "files": len(rows) * len(forms), "blocked": blocked, "now": now,
+            "approved": approved, "may_replace": len(may_replace), "replaces": len([1 for row in rows for each in row["files"].values() if each["replaces"]]) + bool(combined and combined["replaces"])}
+
+
+def _is_in_the_way(path, there, reports, approved, problems):
+    """Whether something is in a file's place already. A file is ``approved`` to be replaced then."""
+    folder, name = ntpath.split(path)
+    if name.lower() not in there:
+        return False
+    version, _ = there[name.lower()]
+    if version is None:
+        problems.append(u"There is a folder named {}.".format(name))
+        return False
+    over = len(ntpath.join(reports, REPLACED.format(LONG_WHEN), name)) - LONGEST
+    if over > 0:
+        problems.append(u"{} is there already and can't be kept, because its path would be too long for Windows, by {}.".format(name, over))
+    approved[path.lower()] = version
+    return True
+
+
+def _combined(choices, into, taken, there, approved, problems):
+    """The combined PDF. It never takes the name of a sheet's own PDF."""
+    folder = into["pdf"]
+    asked = choices["combined_name"].strip()
+    name = safe(asked[:-4] if asked.lower().endswith(".pdf") else asked) or u"Combined"
+
+    def free(name, more):
+        found, number = name, 1
+        while ntpath.join(folder, found + ".pdf").lower() in taken:
+            found, number = name + more + (u" {}".format(number) if number > 1 else u""), number + 1
+        return found
+    own = free(name, u" Combined")
+    path = ntpath.join(folder, own + ".pdf")
+    return {"name": own + ".pdf", "path": path, "replaces": _is_in_the_way(path, there(folder), into["reports"], approved, problems), "renamed": own != name,
+            "part": ntpath.join(folder, free(own + u" incomplete", u"") + ".pdf")}
+
+
+# -- what is remembered of a project -------------------------------------------------------------------
+
+def _projects(kept):
+    entries = kept.get("projects")
+    return [each for each in (entries if isinstance(entries, list) else []) if isinstance(each, dict) and isinstance(each.get("project"), TEXT) and isinstance(each.get("folder"), TEXT)
+            and isinstance(each.get("raster"), list)]
+
+
+def kept_for(kept, project):
+    """(folder, [ids of the sheets that were exported as pictures]) of the last run in a project."""
+    for each in _projects(kept):
+        if each["project"] == project:
+            return each["folder"], [sheet for sheet in each["raster"] if isinstance(sheet, TEXT)]
+    return u"", []
+
+
+def with_kept(kept, project, folder, raster, fits):
+    """What to remember now. The project comes last, and those that were exported longest ago are forgotten when there are too many, or when it doesn't ``fits`` any more."""
+    entries = [each for each in _projects(kept) if each["project"] != project][1 - MOST_PROJECTS:] + [{"project": project, "folder": folder, "raster": sorted(raster)}]
+    while len(entries) > 1 and not fits({"projects": entries}):
+        entries = entries[1:]
+    return {"projects": entries}
