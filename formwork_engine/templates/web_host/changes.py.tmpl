@@ -42,7 +42,7 @@ def refused(work):
 
 def edited_by_another(doc, element):
     """Whether someone else has an element checked out, as far as this copy of the project knows."""
-    return doc.IsWorkshared and not doc.IsDetached and DB.WorksharingUtils.GetCheckoutStatus(doc, element.Id) == DB.CheckoutStatus.OwnedByOtherUser
+    return doc.IsWorkshared and DB.WorksharingUtils.GetCheckoutStatus(doc, element.Id) == DB.CheckoutStatus.OwnedByOtherUser
 
 
 def _take_back(change):
