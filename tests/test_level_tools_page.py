@@ -453,7 +453,7 @@ await open();
 assert.equal(focus(), "floor"); assert.equal(headline(), "A new floor"); assert.ok(!shown("rows"));
 assert.equal($("title").textContent, "Level Pair");
 assert.equal($("height-label").textContent, "Height above Level 2");
-assert.deepEqual(last("plan").kwargs, {choices: {distance: {parameter: "Finish Floor Offset"}, floor: "", height: "", views: false}});
+assert.deepEqual(last("plan").kwargs, {choices: {distance: {parameter: "Finish Floor Offset"}, floor: "", height: "", clicked: false, views: false}});
 assert.ok(locked(run())); assert.equal(runLabel(), "Make both levels");
 assert.equal(note(), "Type the name of the floor, such as Level 2."); assert.ok(hint() && !danger());
 assert.ok(!shown("pair-levels"));
@@ -522,6 +522,16 @@ tap($("btn-pick")); await serve("pick_height");
 assert.equal(note(), "Nothing can be picked in this view. Open an elevation or a section."); assert.ok(danger());
 ''', "pair", tool=LEVEL_PAIR)
 
+    def test_a_height_that_was_clicked_counts_until_somebody_types(self):
+        self.run_page(r'''
+await open();
+type("floor", "Level 5"); await wait(150); await serve();
+await control("pick_next", 12.51); tap($("btn-pick")); await serve("pick_height");
+const words = $("height").value; assert.equal(last("plan").kwargs.choices.clicked, true); await serve();
+type("height", "9'"); type("height", words); await wait(150);
+assert.equal(last("plan").kwargs.choices.height, words); assert.equal(last("plan").kwargs.choices.clicked, false);
+''', "pair", tool=LEVEL_PAIR)
+
     def test_click_in_revit_with_no_name_goes_back_to_the_name(self):
         self.run_page(r'''
 await open();
@@ -552,7 +562,7 @@ assert.equal(waiting("plan").kwargs.choices.floor, "Level 5");
 await open();
 type("floor", "Level 5"); type("height", "20'"); await wait(150); await serve();
 tap(run());
-assert.deepEqual(last("execute").kwargs, {choices: {distance: {parameter: "Finish Floor Offset"}, floor: "Level 5", height: "20'", views: false}});
+assert.deepEqual(last("execute").kwargs, {choices: {distance: {parameter: "Finish Floor Offset"}, floor: "Level 5", height: "20'", clicked: false, views: false}});
 await serve("execute");
 assert.equal(sent("close_window").length, 1);
 const found = await control("levels");

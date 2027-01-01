@@ -107,26 +107,29 @@ def _same_floor(one, other_one, names):
     return bool(floor) and floor == fold(names.floor_of(other_one.name))
 
 
-def here_for(linked, levels, all_linked, names, say):
+def _nobody_can_tell(levels):
+    return None, u"Nobody can tell which level here stands for it: {}. Select the level here instead.".format(u", ".join(level.name for level in levels))
+
+
+def here_for(linked, role, levels, all_linked, names, say):
     """(the level here that stands for one in a linked model, or None, why nobody can tell, in a sentence, or ""). Revit only says which *model* a level monitors, and not which level in it. So it has to be at the same
-    height, and when that fits more than one, their floors have to tell. A level here with that name at another height is for the user to choose."""
+    height, and nothing may speak for another one: names that say nothing of each other, such as "Two" and "LEVEL 2", are fine, and a "Level 2" elsewhere is not. ``role`` is what the linked one is taken for."""
     monitoring = [level for level in levels if linked.link in level.links]
     others = [each for each in all_linked if each.link == linked.link and each.id != linked.id]
-    there = [level for level in monitoring if _near(level.z, linked.z)]
-    if there and (len(there) > 1 or any(_near(each.z, linked.z) for each in others)):
-        fits = [level for level in there if _same_floor(level, linked, names)]
-        if len(fits) != 1 or any(_near(each.z, linked.z) and _same_floor(each, fits[0], names) for each in others):
-            return None, u"Nobody can tell which level here stands for it: {}. Select the level here instead.".format(u", ".join(level.name for level in there))
+    there, beside = [level for level in monitoring if _near(level.z, linked.z)], [each for each in others if _near(each.z, linked.z)]
+    fits = [level for level in there if _same_floor(level, linked, names)]
+    if len(fits) == 1 and not any(_same_floor(each, fits[0], names) for each in beside):
         return fits[0], u""
     if there:
-        return there[0], u""
+        rivals = [level for level in monitoring if level not in there and _same_floor(level, linked, names) and names.role_of(level.name) != other(role)]
+        if len(there) == 1 and not beside and not rivals and not any(_same_floor(each, there[0], names) for each in others):
+            return there[0], u""
+        return _nobody_can_tell(there + rivals)
     named = _named_like(linked, monitoring, others, names)
     if named:
         return None, u"{} here is called like it and monitors that model, but is at {} and not at {}. Select the one here if that is the floor.".format(named[0].name, say(named[0].z), say(linked.z))
     there = [level for level in levels if _same_floor(level, linked, names) and _near(level.z, linked.z)]
-    if len(there) > 1:
-        return None, u"Nobody can tell which level here stands for it: {}. Select the level here instead.".format(u", ".join(level.name for level in there))
-    return (there[0] if there else None), u""
+    return _nobody_can_tell(there) if len(there) > 1 else (there[0] if there else None, u"")
 
 
 def linked_for(level, all_linked):
@@ -147,11 +150,11 @@ def floors(picked, role, distance, levels, all_linked, names, say):
         if floor.why:
             continue
         each, own = floor.picked, set() if floor.source is None else {floor.source.id}
+        floor.partner_z = each.z + (distance if role == SLAB else -distance)
         floor.why = _unreadable(floor.floor, names) or _rival(floor, own, levels, read, say)
         if floor.why:
             continue
         floor.name, floor.partner_name = names.name_for(floor.floor, role), names.name_for(floor.floor, other(role))
-        floor.partner_z = each.z + (distance if role == SLAB else -distance)
         floor.why = _in_the_way(floor.name, reserved) or (_occupied(each.z, levels, planned, say) or why_no_copy(each) if floor.source is None else u"")
         if floor.why:
             continue
@@ -179,7 +182,7 @@ def _one_each(picked, role, levels, all_linked, names, say):
         elif is_role == other(role):
             floor.why = u"By its name this is a {} level, and not a {} level.".format(WHAT[other(role)], WHAT[role])
         elif floor.linked is not None:
-            here, why = here_for(now, levels, all_linked, names, say)
+            here, why = here_for(now, role, levels, all_linked, names, say)
             if here is not None:
                 note, floor = u"{} in the linked model is {} here.".format(now.name, here.name), Floor(here, role)
                 is_role, floor.floor = names.split(here.name)
@@ -214,9 +217,15 @@ def _unreadable(floor, names):
 
 
 def _rival(floor, own, levels, read, say):
-    """Why it isn't clear that the picked level is the one of its floor, or "": another one says the same of itself."""
-    there = [level for level in levels if level.id not in own and read[level.id][0] == floor.role and fold(read[level.id][1]) == fold(floor.floor)]
-    return u"By its name, {} ({}) is the {} level of this floor.".format(there[0].name, say(there[0].z), WHAT[floor.role]) if there else u""
+    """Why it isn't clear that the picked level is the one of its floor, or "": another one says the same of itself. And before a linked one gets a copy, any level of that floor is in the way, but for its other one."""
+    there = [(level, read[level.id][0]) for level in levels if level.id not in own and fold(read[level.id][1]) == fold(floor.floor)]
+    for level, role in there:
+        if role == floor.role:
+            return u"By its name, {} ({}) is the {} level of this floor.".format(level.name, say(level.z), WHAT[role])
+    for level, role in there:
+        if floor.source is None and role is None and not _near(level.z, floor.partner_z):
+            return u"{} ({}) is a level of this floor already. Select that one instead.".format(level.name, say(level.z))
+    return u""
 
 
 def _in_the_way(name, reserved):
@@ -287,7 +296,7 @@ def pair(typed, z, distance, levels, names, say):
 # -- plan views that are called like a level ---------------------------------------------------
 
 def view_names(views, renamed):
-    """([(id of a view, its new name)], [why one keeps its name]). ``views`` are all plan views, [(id, name, kind, id of its level, whether it can be renamed, scope)], and ``renamed`` is {id of a level: (its old name, its new one)}. Two views
+    """([(id of a view, its new name, id of its level)], [why one keeps its name]). ``views`` are all plan views, [(id, name, kind, id of its level, whether it can be renamed, scope)], and ``renamed`` is {id of a level: (its old name, its new one)}. Two views
     can only have the same name when they are of different kinds, or in different area schemes, which is their ``scope``."""
     taken = set((kind, scope, fold(name)) for _, name, kind, _, _, scope in views)
     found, kept = [], []
@@ -299,5 +308,5 @@ def view_names(views, renamed):
             kept.append(u"The view {} keeps its name, because there is one called {} already.".format(name, new))
             continue
         taken.add((kind, scope, fold(new)))
-        found.append((key, new))
+        found.append((key, new, level))
     return found, kept

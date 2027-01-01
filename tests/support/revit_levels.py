@@ -189,6 +189,8 @@ class GlobalParameter(Element):
     @staticmethod
     def Create(doc, name, kind):
         doc.must_change()
+        if any(isinstance(each, GlobalParameter) and each.Name == name for each in doc.elements.values()):
+            raise Refusal("The name is in use.")
         return GlobalParameter(doc, name, kind)
 
     def GetDefinition(self):

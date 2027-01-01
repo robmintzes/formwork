@@ -30,6 +30,7 @@
   var S = {
     data: null, parameter: "",                    // the global parameter that says the distance, or "" for a typed one
     plan: null, planKey: "", seq: 0, waiting: false, timer: null, held: null,
+    clicked: false,                               // whether the height is still the one that was clicked: that one counts exactly
     busy: "", done: null, failed: null, why: "", stuck: false, broken: "",
     choicesOpen: false, namesOpen: false, wrong: {}, namesWhy: "", saveFailed: false,
     drawn: "", keptDrawn: "", said: null, sayTimer: null
@@ -111,11 +112,12 @@
   function choices() {
     var found = {
       distance: S.parameter ? { parameter: S.parameter } : { typed: $("typed").value, make: canMake() && $("make").checked },
-      views: $("views").checked && !$("views-row").hidden
+      views: $("views").checked
     };
     if (isPair()) {
       found.floor = $("floor").value;
       found.height = $("height").value;
+      found.clicked = S.clicked;
     }
     return found;
   }
@@ -654,6 +656,7 @@
       S.busy = "";
       if (typeof result.height === "string") {
         $("height").value = result.height;
+        S.clicked = true;
         paint();
         ($("floor").value.trim() ? $("btn-pick") : $("floor")).focus();
         ui.announce("Height " + result.height + " above " + S.data.picked[0] + ".");
@@ -767,6 +770,7 @@
     if (S.timer) requestPlan();
   }
   function wire() {
+    on("height", "input", function () { S.clicked = false; });
     ["floor", "height", "typed"].forEach(function (id) {
       on(id, "input", typed);
       on(id, "keydown", enterInField);
