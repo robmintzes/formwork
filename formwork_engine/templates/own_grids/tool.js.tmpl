@@ -185,7 +185,7 @@
     $("move").checked = S.move && move;
     text($("move-words"), "Move all " + word() + " of this project to it");
     var total = numbers.grids + numbers.levels;
-    text($("move-note"), move ? amounts(numbers, ", ") + (total === 1 ? " is on another workset." : " are on other worksets.") : "");
+    text($("move-note"), move ? amounts(numbers, ", ") + (total === 1 ? " is on another workset" : " are on other worksets") + (S.move ? "." : ", and would be hidden.") : "");
     show($("remembers"), !!S.plan && S.plan.remembers);
     text($("trouble"), S.data.trouble);
     show($("trouble"), !!S.data.trouble);

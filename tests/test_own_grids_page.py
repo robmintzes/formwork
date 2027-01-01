@@ -315,7 +315,7 @@ assert.equal(clash(), CLASH);
 assert.equal($("clash").querySelector(".sr-only").textContent, "Warning: ");
 assert.ok(shown("btn-own"));
 assert.ok(shown("move-row")); assert.equal($("move-words").textContent, "Move all grids and levels of this project to it");
-assert.equal($("move-note").textContent, "1 grid is on another workset.");
+assert.equal($("move-note").textContent, "1 grid is on another workset, and would be hidden.");
 assert.ok(!$("move").checked);
 assert.equal(words("unloaded"), "1 linked model isn't loaded, so nobody can look into it.");
 assert.equal(words("filter-there"), ""); assert.ok(!shown("remembers") && !shown("trouble"));
