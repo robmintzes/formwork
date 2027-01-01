@@ -97,7 +97,7 @@ Rob, 2026-12-30, on the 15 buttons that were left:
 11. **Custom Spot Elevation** adds a label to the family of the spot symbol when the user asks for one that isn't there. It only can when the family is made like Rockwell's: each label a text that a Yes/No parameter of the type shows. With any other
    symbol, it offers the labels that are there. In Revit, look first at Rockwell's symbol with a label that is new, at the time that reading the symbol takes, and at the number in the window against the one on the drawing. No other model has seen the fixes
    of the second round, of the code or of the page.
-12. **Level Pair, Add Finish Levels, Add Slab Levels** (R35, `robmintzes/level-tools`, on top of `robmintzes/revit-standards`): names, heads, global parameter and workset are the firm's now, set in the wizard, and a project can differ. In Revit,
+12. **Level Pair, Add Finish Levels, Add Slab Levels** (R35, `robmintzes/level-tools`, on top of Custom Spot Elevation): names, heads, global parameter and workset are the firm's now, set in the wizard, and a project can differ. In Revit,
    look first at which level of a floor moves when the global parameter changes: if it can be the older one even when it is pinned, the dimension between them has to go. Then at whether the hidden record with a project's names survives
    synchronizing, and at the length of the copied levels.
 
@@ -177,3 +177,5 @@ Rob, 2026-12-30, on the 15 buttons that were left:
   interface by Claude Fable 5.2 (both rounds). Astra and Neon found that five merged tools ask Revit 2022 for something that it doesn't have: PR #40.
 - 2026-12-30: Custom Spot Elevation. The Python side, the stand-in Revit and the fixes by Opus; the page by Claude Sonnet 5.6, and its changes after the reviews by a second Sonnet. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by
   Claude Fable 5.2 (both rounds).
+- 2026-12-31: Revit standards (the wizard's step, `firm.json`, the project's own record) and the three level tools. The design by Opus, approved by Rob; the Python side, the stand-in Revit and the fixes by Opus; the page by Claude Sonnet 5.6. Code
+  reviewed by GPT-6.3 Astra (both rounds, 12 and 8 findings) and Gemini 4 Neon (11); interface by Claude Fable 5.2 (both rounds). Both code reviewers said no to the first version. No other model has seen the fixes of the second code round.
