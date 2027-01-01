@@ -42,7 +42,10 @@ class NameTests(unittest.TestCase):
                 ("Level 2 FFL", FINISH, "Level 2"), ("Level 2 TOS", SLAB, "Level 2"), ("Level 2", None, "Level 2"), ("LEVEL 2 F.F.L.", FINISH, "LEVEL 2"), ("L2_ffl", FINISH, "L2"), ("Level 2 - T.O.S.", SLAB, "Level 2"),
                 ("Level 2 (TOS)", SLAB, "Level 2"), ("L2 T.O. SLAB", SLAB, "L2"), ("2nd Floor T.O. Structure", SLAB, "2nd Floor"), ("2nd Floor TO STRUCT", SLAB, "2nd Floor"), ("B1 SSL", SLAB, "B1"), ("Roof FIN FLR", FINISH, "Roof"),
                 ("Level 2 FF", FINISH, "Level 2"), ("Level 2–FFL", FINISH, "Level 2"), ("FFL", FINISH, ""), ("TOS", SLAB, ""), ("", None, ""), (None, None, ""), ("Muffin", None, "Muffin"), ("Coffin", None, "Coffin"), ("Level 2 TOSCA", None, "Level 2 TOSCA"),
-                ("  Level 2  FFL ", FINISH, "Level 2"), ("FFL Level 2", None, "FFL Level 2"), ("_Level 2 TOS", SLAB, "_Level 2"), ("Étage 2 FFL", FINISH, "Étage 2")):
+                ("  Level 2  FFL ", FINISH, "Level 2"), ("_Level 2 TOS", SLAB, "_Level 2"), ("FFL Level 2", FINISH, "Level 2"), ("T.O.S. 2", SLAB, "2"), ("F.F.L. - Level 2", FINISH, "Level 2"), ("(TOS) Level 2", SLAB, "Level 2"),
+                ("FFL-01", FINISH, "01"), ("FFL -1", FINISH, "-1"), ("TOS - -1", SLAB, "-1"), ("TOP OF SLAB - L2", SLAB, "L2"), ("L2 Finished Floor", FINISH, "L2"), ("L2 FIN. FLOOR", FINISH, "L2"), ("Level 2 Slab", SLAB, "Level 2"),
+                ("FFL Level 2 F.F.L.", FINISH, "Level 2"), ("Slab on Grade", None, "Slab on Grade"), ("Finish Gallery", None, "Finish Gallery"), ("FF&E Level", None, "FF&E Level"), ("Tosca", None, "Tosca"),
+                ("FFL Level 2 SSL", None, ""), ("FFL Level 2 TOS", None, ""), ("TOS Level 2 FFL", None, ""), ("T.O.S. 2 TOS", SLAB, "2"), ("Étage 2 FFL", FINISH, "Étage 2")):
             self.assertEqual(NAMES.split(name), (role, floor), name)
 
     def test_names_of_the_firms_own(self) -> None:
@@ -128,7 +131,7 @@ class LinkTests(unittest.TestCase):
     LINKED = [plan.Linked(7, 1, "LEVEL 1", 0), plan.Linked(7, 2, "LEVEL 1 MEZZ", 9), plan.Linked(7, 3, "LEVEL 2", 14), plan.Linked(7, 4, "LEVEL 10", 110), plan.Linked(8, 5, "LEVEL 2", 14)]
 
     def here(self, number, *levels):
-        found, why = plan.here_for(self.LINKED[number] if isinstance(number, int) else number, levels, self.LINKED, NAMES, say)
+        found, why = plan.here_for(self.LINKED[number] if isinstance(number, int) else number, SLAB, levels, self.LINKED, NAMES, say)
         return why or (found.id if found is not None else None)
 
     def test_the_level_here_that_stands_for_a_linked_one(self) -> None:
@@ -139,18 +142,29 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(self.here(2, level(1, "Lobby", 14, [8])), None, "it monitors another model")
         self.assertEqual(self.here(plan.Linked(7, 9, "TOS", 3), level(1, "FFL", 3)), None, "neither says which floor it is")
         theirs = [plan.Linked(7, 1, "LEVEL 2 TOS", 14), plan.Linked(7, 2, "LEVEL 2 FFL", 14.5)]
-        self.assertEqual(plan.here_for(theirs[0], [level(1, "Lobby", 14, [7]), level(2, "Level 2", 14, [7])], theirs, NAMES, say)[0].id, 2, "their finish of that floor is at another height")
+        self.assertEqual(plan.here_for(theirs[0], SLAB, [level(1, "Lobby", 14, [7]), level(2, "Level 2", 14, [7])], theirs, NAMES, say)[0].id, 2, "their finish of that floor is at another height")
 
     def test_when_nobody_can_tell(self) -> None:
         """Revit only says which model a level monitors."""
         self.assertEqual(self.here(2, level(1, "Two", 14, [7]), level(2, "Zwei", 14, [7])), "Nobody can tell which level here stands for it: Two, Zwei. Select the level here instead.")
         self.assertEqual(self.here(2, level(1, "Level 2", 14), level(2, "LEVEL 2 TOS", 14)), "Nobody can tell which level here stands for it: Level 2, LEVEL 2 TOS. Select the level here instead.")
+        self.assertEqual(self.here(2, level(1, "Level 2", 14, [7]), level(2, "LEVEL 2 TOS", 14, [7])), "Nobody can tell which level here stands for it: Level 2, LEVEL 2 TOS. Select the level here instead.")
         theirs = [plan.Linked(7, 1, "LEVEL 2", 14), plan.Linked(7, 2, "LOBBY", 14)]
+        self.assertEqual(plan.here_for(theirs[0], SLAB, [level(1, "Two", 14, [7])], theirs, NAMES, say)[1], "Nobody can tell which level here stands for it: Two. Select the level here instead.")
         here = [level(1, "Level 2", 14, [7])]
-        self.assertEqual(plan.here_for(theirs[0], here, theirs, NAMES, say)[0].id, 1)
-        self.assertEqual(plan.here_for(theirs[1], here, theirs, NAMES, say), (None, "Nobody can tell which level here stands for it: Level 2. Select the level here instead."))
+        self.assertEqual(plan.here_for(theirs[0], SLAB, here, theirs, NAMES, say)[0].id, 1)
+        self.assertEqual(plan.here_for(theirs[1], SLAB, here, theirs, NAMES, say), (None, "Nobody can tell which level here stands for it: Level 2. Select the level here instead."))
         theirs.append(plan.Linked(7, 3, "level 2 tos", 14))
-        self.assertEqual(plan.here_for(theirs[0], here, theirs, NAMES, say)[0], None, "two of theirs have that floor at that height")
+        self.assertEqual(plan.here_for(theirs[0], SLAB, here, theirs, NAMES, say)[0], None, "two of theirs have that floor at that height")
+
+    def test_a_height_that_fits_by_chance(self) -> None:
+        """A level that monitors the model can be at the height of another floor's, when one of the two has moved."""
+        nobody = "Nobody can tell which level here stands for it: {}. Select the level here instead."
+        self.assertEqual(self.here(2, level(1, "Level 1", 14, [7]), level(2, "Level 2", 14.5, [7])), nobody.format("Level 1, Level 2"), "another one here has its name")
+        self.assertEqual(self.here(2, level(1, "Lobby", 14, [7]), level(2, "Level 2", 14.5, [7])), nobody.format("Lobby, Level 2"))
+        self.assertEqual(self.here(2, level(1, "Level 1", 14, [7])), nobody.format("Level 1"), "the linked model has a Level 1 of its own")
+        self.assertEqual(self.here(2, level(1, "Lobby", 14, [7]), level(2, "Level 2 FFL", 14.5, [7])), 1, "its finish level is no reason against it")
+        self.assertEqual(self.here(2, level(1, "Lobby", 14, [7]), level(2, "Level 2", 14.5, [8])), 1, "nor one that monitors another model")
 
     def test_one_that_is_called_like_it_at_another_height(self) -> None:
         self.assertEqual(self.here(2, level(1, "A-LEVEL 2 TOS", 13, [7]), level(2, "LEVEL 20", 13, [7])), "A-LEVEL 2 TOS here is called like it and monitors that model, but is at 13' and not at 14'. Select the one here if that is the floor.")
@@ -212,6 +226,8 @@ class FloorTests(unittest.TestCase):
                 (plan.Linked(7, 1, "LEVEL 9", 14), (level(2, "Terrace", 14),), "Terrace is at this height already (14'). Select that one instead."),
                 (plan.Linked(7, 1, "LEVEL 9 FFL", 14), (level(2, "Level 9", 14, [7]),), "By its name this is a finish level, and not a slab level."),
                 (plan.Linked(7, 1, "LEVEL 9", 14), (level(2, "Level 9 FFL", 14, [7]),), "By its name, Level 9 FFL here is a finish level, and not a slab level."),
+                (plan.Linked(7, 1, "LEVEL 9 TOS", 14), (level(2, "Level 9", 13.5, [7]),), "Level 9 (13.5') is a level of this floor already. Select that one instead."),
+                (plan.Linked(7, 1, "FFL LEVEL 9", 14), (level(2, "Level 9", 14, [7]),), "By its name this is a finish level, and not a slab level."),
                 (plan.Linked(7, 1, "LEVEL 9", 14, False), (), "The linked model with LEVEL 9 is tilted, so its levels can't be copied.")):
             made = self.one(picked, *others)
             self.assertEqual((made.why, made.makes_partner, made.partner), (why, False, None))
@@ -255,6 +271,10 @@ class FloorTests(unittest.TestCase):
     def test_a_linked_level_gets_a_copy_here(self) -> None:
         made = self.one(plan.Linked(7, 1, "LEVEL 9", 100))
         self.assertEqual((made.source, made.name, made.renames, made.partner_name, made.makes_partner), (None, "LEVEL 9 TOS", False, "LEVEL 9 FFL", True))
+        made = self.one(plan.Linked(7, 1, "LEVEL 9", 100), level(2, "Level 9", 100.5))
+        self.assertEqual((made.source, made.partner.id, made.partner_renames, made.makes_partner), (None, 2, True, False), "its other level is here")
+        made = self.one(plan.Linked(7, 1, "LEVEL 9", 100), level(2, "Level 9 FFL", 106))
+        self.assertEqual((made.why, made.name, made.makes_partner, made.notes), ("", "LEVEL 9 TOS", False, ["Its finish level Level 9 FFL is at 106' and not at 100.5'. It stays there."]))
 
     def test_what_this_run_makes_counts_too(self) -> None:
         low, high = level(1, "Level 2", 14), level(2, "Level 2 Raised", 14.5)
@@ -293,13 +313,13 @@ class ViewTests(unittest.TestCase):
 
     def test_views_that_are_called_like_their_level(self) -> None:
         self.assertEqual(self.views(("Level 2", "FloorPlan", 5, True, None), ("LEVEL 2", "CeilingPlan", 5, True, None), ("Level 2 Finishes", "FloorPlan", 5, True, None), ("Level 2", "EngineeringPlan", 9, True, None), ("B1", "FloorPlan", 6, True, None)),
-                         ([(0, "Level 2 TOS"), (1, "Level 2 TOS"), (4, "b1")], []))
+                         ([(0, "Level 2 TOS", 5), (1, "Level 2 TOS", 5), (4, "b1", 6)], []))
 
     def test_views_that_keep_their_name(self) -> None:
         self.assertEqual(self.views(("Level 2", "FloorPlan", 5, False, None)), ([], []))
         self.assertEqual(self.views(("Level 2", "FloorPlan", 5, True, None), ("level 2 tos", "FloorPlan", 9, True, None)), ([], ["The view Level 2 keeps its name, because there is one called Level 2 TOS already."]))
-        self.assertEqual(self.views(("Level 2", "FloorPlan", 5, True, None), ("LEVEL 2", "FloorPlan", 5, True, None))[0], [(0, "Level 2 TOS")], "only one of them can have it")
-        self.assertEqual(self.views(("Level 2", "AreaPlan", 5, True, 1), ("Level 2", "AreaPlan", 5, True, 2))[0], [(0, "Level 2 TOS"), (1, "Level 2 TOS")], "in two area schemes they can be called the same")
+        self.assertEqual(self.views(("Level 2", "FloorPlan", 5, True, None), ("LEVEL 2", "FloorPlan", 5, True, None))[0], [(0, "Level 2 TOS", 5)], "only one of them can have it")
+        self.assertEqual(self.views(("Level 2", "AreaPlan", 5, True, 1), ("Level 2", "AreaPlan", 5, True, 2))[0], [(0, "Level 2 TOS", 5), (1, "Level 2 TOS", 5)], "in two area schemes they can be called the same")
 
 
 if __name__ == "__main__":

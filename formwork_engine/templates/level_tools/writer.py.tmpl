@@ -20,11 +20,11 @@ SAME = 1e-6             # feet. A level that Revit has moved by more isn't where
 
 
 class Setup(object):
-    """What counts for all floors: ``distance`` is in feet, ``parameter`` is the name of the global parameter that says it, or "" for one that was typed, ``makes`` whether that parameter is still to be made, and
-    ``workset`` the name of the one for levels. ``view_id`` is where the dimensions go."""
+    """What counts for all floors: ``distance`` is in feet, ``parameter`` is the name of the global parameter that says it, or "" for one that was typed, and ``key`` its id, or None when it is still to be made.
+    ``remembers`` is whether the project is to go on with that one, and ``workset`` the name of the one for levels. ``view_id`` is where the dimensions go."""
 
-    def __init__(self, view_id, distance, parameter, makes, workset):
-        self.view_id, self.distance, self.parameter, self.makes, self.workset = view_id, distance, parameter, makes, workset
+    def __init__(self, view_id, distance, parameter, key, remembers, workset):
+        self.view_id, self.distance, self.parameter, self.key, self.remembers, self.workset = view_id, distance, parameter, key, remembers, workset
 
 
 class KeepTheProjects(DB.IDuplicateTypeNamesHandler):
@@ -84,6 +84,13 @@ def _put_on(doc, level, workset, wanted, done):
     done.notes.append(u"{} is on the workset {}, because {}.".format(level.Name, doc.GetWorksetTable().GetWorkset(level.WorksetId).Name, why))
 
 
+def _put_beside(doc, level, sibling, done):
+    """Put a new level where another one is. Revit puts it on the active workset."""
+    if doc.IsWorkshared:
+        workset = doc.GetWorksetTable().GetWorkset(sibling.WorksetId)
+        _put_on(doc, level, workset, workset.Name, done)
+
+
 # -- one level -------------------------------------------------------------------------------------------------
 
 def _only(doc, keys):
@@ -132,8 +139,11 @@ def _give_head(level, kind):
         level.ChangeTypeId(eid(kind))
 
 
-def _tie(doc, view, upper, lower, parameter):
-    """A dimension between two new neighbors that has the global parameter as its label, so that they follow when it changes. Returns why there is none, or ""."""
+def _tie(doc, setup, upper, lower):
+    """A dimension between the two levels of a floor that has the global parameter as its label, so that they follow when it changes. Returns why there is none, or ""."""
+    view, parameter = doc.GetElement(setup.view_id), doc.GetElement(DB.GlobalParametersManager.FindByName(doc, setup.parameter))
+    if abs(upper.ProjectElevation - lower.ProjectElevation - setup.distance) > SAME:            # the label would move one of them
+        return u"{} and {} aren't tied to each other: they aren't exactly as far apart as {} says.".format(upper.Name, lower.Name, setup.parameter)
     point = reader.side_of(view, (upper, lower))
     if point is None:
         return u"They aren't tied to each other: neither is drawn in this view, so there is no place for the dimension."
@@ -162,11 +172,10 @@ def _expect(level, z):
 # -- the floors ------------------------------------------------------------------------------------------------
 
 class Made(object):
-    """What became of a floor: ``renamed`` {id of a level: (its old name, its new one)}, ``made`` {id of a new level: its height}, ``loose`` the name of one that was there, isn't pinned and is
-    tied to a new one now, or "", ``notes`` [sentences], and ``came`` the ids of level heads that came along from a linked model."""
+    """What became of a floor: ``renamed`` {id of a level: (its old name, its new one)}, ``made`` {id of a new level: its height}, ``notes`` [sentences], and ``came`` the ids of level heads that came along from a linked model."""
 
     def __init__(self):
-        self.renamed, self.made, self.loose, self.notes, self.came = {}, {}, u"", [], []
+        self.renamed, self.made, self.notes, self.came = {}, {}, [], []
 
 
 def _standing(doc):
@@ -185,7 +194,7 @@ def _look_again(doc, before, all_done):
             if key not in now or abs(now[key].z - z) > SAME:
                 raise Refused(u"A new level would not be at the height that it should have. So nothing was changed.")
             if now[key].links:
-                done.notes.append(u"{} monitors a level in a linked model, as the one that it was copied from. Look whether it should.".format(now[key].name))
+                done.notes.append(u"{} monitors a level in a linked model, as the one that it was copied from. If it shouldn't, select it and press Stop Monitoring.".format(now[key].name))
 
 
 def _rename(doc, level, name, done):
@@ -200,40 +209,33 @@ def _rename(doc, level, name, done):
 
 def _floor(doc, floor, setup, twin):
     """Do one floor, in its transaction. ``twin`` is the linked level that the picked one monitors, or None: a copy of that has the extents that the architect gave it."""
-    done, partner = Made(), None
+    done = Made()
+    partner = _rename(doc, floor.partner, floor.partner_name, done) if floor.partner is not None else None
     if floor.source is not None:
         level = _rename(doc, floor.source, floor.name, done)
     else:
         level = _copy_linked(doc, floor.linked, 0.0, floor.name, done)
         done.made[eid_int(level.Id)] = floor.picked.z
-        if doc.IsWorkshared:
+        if partner is not None:
+            _put_beside(doc, level, partner, done)
+        elif doc.IsWorkshared:
             _put_on(doc, level, reader.workset_named(doc, setup.workset), setup.workset, done)
     _give_head(level, floor.head)
     if floor.makes_partner:
         partner = _copy_linked(doc, twin, floor.partner_z - twin.z, floor.partner_name, done) if twin is not None else _copy(doc, level, floor.partner_z - floor.picked.z, floor.partner_name)
         done.made[eid_int(partner.Id)] = floor.partner_z
-        if doc.IsWorkshared:            # where the other one of its floor is: Revit puts a copy on the active one
-            workset = doc.GetWorksetTable().GetWorkset(level.WorksetId)
-            _put_on(doc, partner, workset, workset.Name, done)
-    elif floor.partner is not None:
-        partner = _rename(doc, floor.partner, floor.partner_name, done)
+        _put_beside(doc, partner, level, done)
     if partner is not None:
         _give_head(partner, floor.partner_head)
     doc.Regenerate()
-    if floor.makes_partner and setup.parameter:
-        upper, lower = (partner, level) if floor.role == SLAB else (level, partner)
-        why = _tie(doc, doc.GetElement(setup.view_id), upper, lower, _parameter(doc, setup.parameter))
+    if done.made and partner is not None and setup.parameter:
+        why = _tie(doc, setup, *((partner, level) if floor.role == SLAB else (level, partner)))
         done.notes += [why] * bool(why)
-        done.loose = floor.name if not why and floor.source is not None and not level.Pinned else u""
         doc.Regenerate()                # the parameter moves what is tied to it, and may only have moved what is new
     _expect(level, floor.picked.z)
     if partner is not None:
         _expect(partner, floor.partner_z if floor.makes_partner else floor.partner.z)
     return done
-
-
-def _parameter(doc, name):
-    return doc.GetElement(DB.GlobalParametersManager.FindByName(doc, name))
 
 
 def _make_parameter(doc, setup):
@@ -246,7 +248,7 @@ def _first(doc, name, setup, more, warnings):
     """What comes before any level."""
     for work in more:
         work()
-    if setup.makes:
+    if setup.parameter and setup.key is None:
         in_transaction(doc, name, lambda: _make_parameter(doc, setup), warnings)
 
 
@@ -278,18 +280,18 @@ def write_pair(doc, name, reference, both, heights, heads, setup, warnings, more
 
     def make():
         done, levels = Made(), []
-        if doc.IsWorkshared:            # one from here stays with the level that it is like: Revit puts a copy on the active workset
-            workset = reader.workset_named(doc, setup.workset) if is_linked else doc.GetWorksetTable().GetWorkset(reader.element_of(doc, reference).WorksetId)
         for each, z, head in zip(both, heights, heads):
             level = _copy_linked(doc, reference, z - reference.z, each, done) if is_linked else _copy(doc, reader.element_of(doc, reference), z - reference.z, each)
             _give_head(level, head)
-            if doc.IsWorkshared:
-                _put_on(doc, level, workset, setup.workset if is_linked else workset.Name, done)
+            if not is_linked:
+                _put_beside(doc, level, reader.element_of(doc, reference), done)
+            elif doc.IsWorkshared:
+                _put_on(doc, level, reader.workset_named(doc, setup.workset), setup.workset, done)
             done.made[eid_int(level.Id)] = z
             levels.append(level)
         doc.Regenerate()
         if setup.parameter:
-            why = _tie(doc, doc.GetElement(setup.view_id), levels[0], levels[1], _parameter(doc, setup.parameter))
+            why = _tie(doc, setup, *levels)
             done.notes += [why] * bool(why)
         return done
 

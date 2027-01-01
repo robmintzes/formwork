@@ -47,7 +47,7 @@ def levels_of(doc):
     found = []
     for level in DB.FilteredElementCollector(doc).OfClass(DB.Level):
         links = [eid_int(key) for key in level.GetMonitoredLinkElementIds()] if level.IsMonitoringLinkElement() else []
-        found.append(plan.Level(eid_int(level.Id), level.Name, level.ProjectElevation, links, eid_int(level.GetTypeId())))
+        found.append(plan.Level(eid_int(level.Id), level.Name, level.ProjectElevation, links, eid_int(level.GetTypeId()), level.Pinned))
     return sorted(found, key=lambda each: (each.z, each.name))
 
 

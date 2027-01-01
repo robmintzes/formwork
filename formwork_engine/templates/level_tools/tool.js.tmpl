@@ -1,1 +1,828 @@
+"use strict";
+/* Level tools: the window behind Level Pair, Add Finish Levels and Add Slab Levels (generated, managed file).
+   Python says what pressing the button would do. This page shows that list, keeps what is chosen, and asks for it to be
+   done. Only what has been shown is carried out, and an answer that comes late is dropped. */
+(function () {
+  var bridge = window.{{ ns }}, ui = window.{{ ns }}ui;
+  var $ = function (id) { return document.getElementById(id); };
 
+  var PLAN_MS = 150, SAY_MS = 500;                // after the last key; after the last change
+  var KEYS = ["finish_name", "slab_name", "finish_head", "slab_head", "distance_parameter", "workset"];
+  var SHARED_NAMES = ["finish_name", "slab_name", "finish_head", "slab_head", "workset"];
+  var SAMPLE = "Level 2";                         // the floor in the line that shows what the names look like
+  var CHANGED = "Something has changed in Revit. Look at the list, then press again.";
+  var STUCK = "This window didn't close. Use the X in its corner.";
+  var DONE = "It is done. Close this window.";
+  var NOTHING = "There is nothing to do for these levels.";
+  var ALL_LEFT_OUT = "Nothing can be done for these levels. The list says why.";
+  var BROKEN = "The page stopped working, so nothing is written. Close this window and run the tool again.";
+  var BROKEN_RUNNING = "The page stopped working while Revit was working. Check the levels, then close this window and run the tool again.";
+  var WHAT_IT_DOES = {
+    pair: "Makes the finish level and the slab level.",
+    finish: "Names the slab levels and adds their finish levels.",
+    slab: "Names the finish levels and adds their slab levels."
+  };
+  var COULD_NOT = {
+    execute: "Revit didn't do it. ", pick_height: "Revit couldn't take the click. ",
+    copy_monitor: "Revit couldn't start Copy/Monitor. "
+  };
+
+  var S = {
+    data: null, parameter: "",                    // the global parameter that says the distance, or "" for a typed one
+    plan: null, planKey: "", seq: 0, waiting: false, timer: null, held: null,
+    clicked: false,                               // whether the height is still the one that was clicked: that one counts exactly
+    busy: "", done: null, failed: null, why: "", stuck: false, broken: "",
+    choicesOpen: false, namesOpen: false, wrong: {}, namesWhy: "", saveFailed: false,
+    drawn: "", keptDrawn: "", said: null, sayTimer: null
+  };
+
+  function reasonOf(error) { return (error && error.message) || String(error); }
+  function sentence(words) { return /[.!?…]$/.test(words) ? words : words + "."; }
+  function counted(number, noun) { return number + " " + noun + (number === 1 ? "" : "s"); }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function text(node, words) { if (node.textContent !== words) node.textContent = words; }
+  function show(node, on) { if (node.hidden === on) node.hidden = !on; }
+  function lock(element, on) { if (on) element.setAttribute("aria-disabled", "true"); else element.removeAttribute("aria-disabled"); }
+  function mark(node, className, on) { node.classList[on ? "add" : "remove"](className); }
+  function make(tag, className, words, parent) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (words) node.textContent = words;
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+  function space(parent) { parent.appendChild(document.createTextNode(" ")); }
+  function invalid(field, on, describedBy) {
+    if (on) {
+      field.setAttribute("aria-invalid", "true");
+      field.setAttribute("aria-describedby", describedBy);
+    } else {
+      field.removeAttribute("aria-invalid");
+      field.removeAttribute("aria-describedby");
+    }
+  }
+
+  /* ---------------------------------------------------------------- errors */
+  function report(message, stack) {
+    if (!bridge || !bridge.hosted) { console.error("client_error:", message, stack); return; }
+    bridge.call("client_error", { message: String(message), stack: String(stack || "") }).catch(function () {});
+  }
+  // Nothing on the page can be trusted now, so only Cancel is left.
+  function stop(message) {
+    if (S.broken || S.done) return;               // what is done stays done, and Close still works
+    S.broken = S.busy === "execute" && message === BROKEN ? BROKEN_RUNNING : message;
+    clearTimeout(S.timer);
+    clearTimeout(S.sayTimer);
+    $("main-body").inert = true;
+    var note = $("note");
+    text(note, S.broken);
+    mark(note, "problem", true);
+    mark(note, "lv-hint", false);
+    show(note, true);
+    text($("tool-state"), "Stopped");
+    lock($("btn-run"), true);
+    lock($("btn-cancel"), false);
+    ui.announce(S.broken);
+    $("btn-cancel").focus();
+  }
+  function breakDown(error) {
+    report(reasonOf(error), error && error.stack);
+    stop(BROKEN);
+  }
+  window.addEventListener("error", function (event) {
+    report(event.message, event.error && event.error.stack);
+    stop(BROKEN);
+  });
+  window.addEventListener("unhandledrejection", function (event) { breakDown(event.reason); });
+
+  // A call that Python didn't answer. The button says Try again.
+  function failed(method, error) {
+    var reason = reasonOf(error);
+    report(method + " failed: " + reason, error.stack);
+    S.failed = { method: method, reason: reason };
+    S.held = null;
+    paint();
+    ui.announce($("note").textContent);
+  }
+
+  /* ---------------------------------------------------------------- what is chosen */
+  function isPair() { return S.data.mode === "pair"; }
+  // A global parameter can be made only when there is none with the name.
+  function canMake() { return !S.data.parameter && !S.data.no_parameter; }
+  function choices() {
+    var found = {
+      distance: S.parameter ? { parameter: S.parameter } : { typed: $("typed").value, make: canMake() && $("make").checked },
+      views: $("views").checked
+    };
+    if (isPair()) {
+      found.floor = $("floor").value;
+      found.height = $("height").value;
+      found.clicked = S.clicked;
+    }
+    return found;
+  }
+  // What the list depends on. Renaming plan views doesn't change it.
+  function key() {
+    var found = choices();
+    delete found.views;
+    return JSON.stringify(found);
+  }
+  // What Python compares before it writes, so what a person has to have seen.
+  function told(found) { return JSON.stringify([found.rows, found.pair, found.distance, found.views, found.ready]); }
+
+  /* ---------------------------------------------------------------- asking for the plan */
+  function requestPlan() {
+    if (!S.data || S.broken || S.done || S.busy === "execute") return;
+    clearTimeout(S.timer);
+    S.timer = null;
+    var seq = ++S.seq, asked = key();
+    S.waiting = true;
+    bridge.call("plan", { choices: choices() }).then(function (found) {
+      if (seq !== S.seq || S.broken || S.done) return;      // a newer question is on its way
+      S.waiting = false;
+      apply(found, asked);
+    }, function (error) {
+      if (seq !== S.seq || S.broken || S.done) return;
+      S.waiting = false;
+      failed("plan", error);
+    }).catch(breakDown);
+  }
+  function apply(found, asked) {
+    var held = S.held;
+    S.held = null;
+    S.plan = found;
+    S.planKey = asked;
+    S.failed = null;
+    if (held) {
+      // A press that came while Revit was asked is carried out only if the answer is what was on the screen.
+      if (held.told === told(found) && found.ready && asked === key()) { run(); return; }
+      if (held.told !== told(found) && held.same) S.why = CHANGED;
+    }
+    paint();
+    if (held || !S.said) say();
+    else sayLater();
+  }
+  // Something was clicked: ask at once. Something was typed: ask when the typing rests.
+  function chosen() {
+    S.why = "";
+    S.held = null;
+    paint();
+    requestPlan();
+  }
+  function typed() {
+    if (S.broken || S.done) return;
+    S.why = "";
+    S.held = null;
+    if (S.failed && S.failed.method === "plan") S.failed = null;
+    paint();
+    clearTimeout(S.timer);
+    S.timer = setTimeout(requestPlan, PLAN_MS);
+  }
+
+  /* ---------------------------------------------------------------- the list of floors */
+  function headline(rows) {
+    var left = rows.filter(function (row) { return row.state === "skip"; }).length, floors = rows.length - left;
+    if (!floors) return counted(left, "level") + " left out";
+    return counted(floors, "floor") + (left ? ", " + left + " left out" : "");
+  }
+  function otherLine(row) {
+    var words = row.linked ? ["Gets a copy here."] : [];
+    var lead = { "new": "New: ", renamed: row.other_from + " becomes ", there: "Is there: " }[row.what];
+    if (lead) words.push(lead + row.other + (row.height ? ", at " + row.height : ""));
+    return words.join(" ");
+  }
+  function rowNode(row) {
+    var item = make("li", "lv-row" + (row.state === "same" ? " lv-row--quiet" : row.state === "skip" ? " lv-row--skip" : ""));
+    var name = make("p", "lv-row__name", "", item);
+    make("span", "", row.from, name);
+    if (row.state === "change" && row.from !== row.to) {
+      space(name);
+      make("span", "lv-arrow", "→", name).setAttribute("aria-hidden", "true");
+      space(name);
+      make("span", "sr-only", "becomes ", name);
+      make("strong", "", row.to, name);
+    }
+    if (row.state === "skip") {
+      space(name);
+      make("span", "lv-tag lv-tag--out", "Left out", name);
+      make("p", "lv-row__why", row.why, item);
+    } else if (row.linked) {
+      space(name);
+      make("span", "lv-tag", "Linked", name);
+    }
+    if (row.state === "same") {
+      space(name);
+      make("span", "lv-row__nothing", "Nothing to do.", name);
+    }
+    var other = row.state === "change" ? otherLine(row) : "";
+    if (other) make("p", "lv-row__other", other, item);
+    (row.notes || []).forEach(function (note) { make("p", "lv-row__note", note, item); });
+    return item;
+  }
+  // Only rebuilt when it says something else, so that the page stays where it is.
+  function drawRows(rows, bare) {
+    var signature = JSON.stringify([rows, bare]);
+    if (signature === S.drawn) return;
+    S.drawn = signature;
+    var list = $("rows");
+    clear(list);
+    rows.forEach(function (row) {
+      if (!bare) { list.appendChild(rowNode(row)); return; }
+      var item = make("li", "lv-row", "", list);
+      make("p", "lv-row__name", row, item);
+    });
+  }
+  function paintList() {
+    var data = S.data, plan = S.plan;
+    show($("pair"), data.mode === "pair");
+    if (data.mode === "pair") {
+      text($("headline"), "A new floor");
+      show($("rows"), false);
+      return;
+    }
+    if (!plan) {
+      text($("headline"), "");
+      show($("rows"), false);
+      return;
+    }
+    // Without a distance there are no rows. The names that were picked are still worth seeing.
+    var bare = !plan.rows.length;
+    text($("headline"), bare ? counted(data.picked.length, "level") + " picked" : headline(plan.rows));
+    drawRows(bare ? data.picked : plan.rows, bare);
+    show($("rows"), true);
+  }
+
+  /* ---------------------------------------------------------------- the pair */
+  // The field that is wrong, or "" while something is only missing.
+  function wrongField() {
+    return S.plan && S.plan.pair ? S.plan.pair.wrong : "";
+  }
+  function paintPair() {
+    if (!isPair()) return;
+    var pair = S.plan && S.plan.pair, names = pair && pair.names[0] ? pair.names : null;
+    text($("height-label"), "Height above " + S.data.picked[0]);
+    show($("pair-levels"), !!names);
+    if (names) {
+      text($("finish-name"), names[0]);
+      text($("slab-name"), names[1]);
+      text($("finish-height"), pair.heights[0] ? "at " + pair.heights[0] : "");
+      text($("slab-height"), pair.heights[1] ? "at " + pair.heights[1] : "");
+    }
+    var wrong = wrongField();
+    invalid($("floor"), wrong === "floor", "note");
+    invalid($("height"), wrong === "height", "note");
+    text($("btn-pick"), S.busy === "pick_height" ? "Waiting for your click…" : "Click in Revit");
+    lock($("btn-pick"), !!S.busy);
+  }
+
+  /* ---------------------------------------------------------------- the distance */
+  function textOf(name) {
+    var found = S.data.parameters.filter(function (each) { return each.name === name; })[0];
+    return found ? found.text : "";
+  }
+  function buildChoices() {
+    var box = $("distance-options");
+    clear(box);
+    if (!S.data.parameters.length) return;
+    S.data.parameters.map(function (each) { return { value: each.name, words: each.name + ", " + each.text }; })
+      .concat([{ value: "", words: "Type it" }]).forEach(function (option) {
+        var label = make("label", "lv-radio", "", box);
+        var input = make("input", "", "", label);
+        input.type = "radio";
+        input.name = "lv-distance";
+        input.value = option.value;
+        make("span", "", option.words, label);
+        input.addEventListener("change", function () {
+          if (!input.checked) return;
+          S.parameter = option.value;
+          chosen();
+        });
+      });
+  }
+  function choicesShown() { return S.choicesOpen || !S.data.parameter; }
+  function paintDistance() {
+    var data = S.data, open = choicesShown(), name = data.names.values.distance_parameter;
+    show($("distance"), true);
+    show($("distance-line"), !open);
+    show($("distance-choices"), open);
+    text($("distance-words"), S.parameter ? "Slab is " + textOf(S.parameter) + " below. From the global parameter " + S.parameter + "." :
+      "Slab is " + ((S.plan && S.plan.distance) || $("typed").value) + " below, as typed.");
+    Array.prototype.forEach.call($("distance-options").querySelectorAll("input"), function (input) {
+      var on = input.value === S.parameter;
+      if (input.checked !== on) input.checked = on;
+    });
+    show($("kept-note"), !!S.parameter && S.parameter !== name);
+    show($("typed-box"), !S.parameter);
+    show($("make-row"), canMake());
+    text($("make-words"), "Make a global parameter " + name + " with it, so that all pairs follow it");
+    show($("untied"), !(canMake() && $("make").checked));
+    invalid($("typed"), !S.parameter && distanceWrong(), "note");
+    text($("loose"), "When " + (S.parameter || name) + " changes later, Revit decides which level of a floor moves. Pin those that have to stay.");
+    show($("loose"), !!(S.plan && S.plan.loose));
+    text($("no-parameter"), data.no_parameter);
+    show($("no-parameter"), !!data.no_parameter);
+  }
+  // Something is wrong with the distance, and not only missing.
+  function distanceWrong() { return !!(S.plan && S.plan.problem) && !!(S.parameter || $("typed").value.trim()); }
+
+  /* ---------------------------------------------------------------- the names */
+  function sample(pattern) { return pattern.split("{floor}").join(SAMPLE); }
+  function paintNames() {
+    var data = S.data, names = data.names;
+    var own = names.own.some(function (each) { return SHARED_NAMES.indexOf(each) >= 0; });
+    show($("names"), true);
+    text($("names-words"), "Named as " + (own ? "in this project" : "at " + names.whose) + ": " +
+      sample(names.values.finish_name) + ", " + sample(names.values.slab_name) + "." + (names.trouble ? " " + names.trouble : ""));
+    show($("names-panel"), S.namesOpen);
+    $("btn-names").setAttribute("aria-expanded", String(S.namesOpen));
+    show($("field-workset"), data.workshared);
+    KEYS.forEach(function (each) {
+      var words = S.wrong[each] || "", id = "name-" + each + "-problem";
+      text($(id), words);
+      show($(id), !!words);
+      invalid($("name-" + each), !!words, id);
+    });
+    text($("names-why"), S.namesWhy);
+    show($("names-why"), !!S.namesWhy);
+    show($("btn-back"), names.own.length > 0 || !!names.trouble);
+    text($("btn-back"), "Back to " + names.whose + "'s");
+    text($("btn-save"), S.saveFailed ? "Try again" : S.busy === "keep_names" ? "Saving…" : "Save for this project");
+    lock($("btn-save"), !!S.busy);
+    lock($("btn-back"), !!S.busy);
+  }
+  function openNames() {
+    var names = S.data.names;
+    S.namesOpen = true;
+    S.wrong = {};
+    S.namesWhy = "";
+    S.saveFailed = false;
+    // The project's own answers are in the fields. The firm's stand behind them.
+    KEYS.forEach(function (each) {
+      var field = $("name-" + each);
+      field.placeholder = names.firm[each];
+      field.value = names.own.indexOf(each) >= 0 ? names.values[each] : "";
+    });
+    paint();
+    $("name-finish_name").focus();
+  }
+  function closeNames() {
+    S.namesOpen = false;
+    paint();
+    $("btn-names").focus();
+  }
+  function fieldValues() {
+    var names = S.data.names, values = {};
+    KEYS.forEach(function (each) {
+      values[each] = each === "workset" && !S.data.workshared ? names.values[each] : $("name-" + each).value.trim() || names.firm[each];
+    });
+    return values;
+  }
+  function keepNames(values) {
+    if (S.busy || S.broken) return;
+    var now = S.data.names.values;
+    // What can't be read is saved anew, also with the same names.
+    if (!S.data.names.trouble && KEYS.every(function (each) { return values[each] === now[each]; })) {
+      closeNames();
+      ui.announce("Nothing changed.");
+      return;
+    }
+    S.busy = "keep_names";
+    S.saveFailed = false;
+    S.namesWhy = "";
+    S.wrong = {};
+    paint();
+    bridge.call("keep_names", { values: values }).then(function (result) {
+      if (S.broken) return;
+      S.busy = "";
+      if (result.data) { kept(result.data); return; }
+      if (result.wrong) {
+        S.wrong = result.wrong;
+        paint();
+        var at = KEYS.filter(function (each) { return S.wrong[each]; });
+        if (at.length) $("name-" + at[0]).focus();
+        ui.announce(at.map(function (each) { return S.wrong[each]; }).join(" "));
+        return;
+      }
+      S.namesWhy = sentence(result.why);
+      paint();
+      ui.announce(S.namesWhy);
+    }, function (error) {
+      if (S.broken) return;
+      S.busy = "";
+      S.saveFailed = true;
+      S.namesWhy = "Revit didn't save it. " + sentence(reasonOf(error));
+      report("keep_names failed: " + reasonOf(error), error.stack);
+      paint();
+      ui.announce(S.namesWhy);
+    }).catch(breakDown);
+  }
+  // The project has them now, and everything that comes from them may be other than before.
+  function kept(data) {
+    var before = S.data.names.values.distance_parameter;
+    S.data = data;
+    if (data.names.values.distance_parameter !== before || !textOf(S.parameter)) defaultDistance();
+    buildChoices();
+    S.namesOpen = false;
+    paint();
+    $("btn-names").focus();
+    ui.announce("Saved for this project.");
+    requestPlan();
+  }
+
+  /* ---------------------------------------------------------------- the rest */
+  function paintRest() {
+    var plan = S.plan, heads = plan ? plan.heads : [], views = plan ? plan.views : 0;
+    text($("heads"), heads.join(" "));
+    show($("heads"), heads.length > 0);
+    show($("views-row"), views > 0);
+    text($("views-label"), views === 1 ? "Also rename 1 plan view that is named like one of these levels" :
+      "Also rename " + views + " plan views that are named like these levels");
+    var reasons = views && $("views").checked ? plan.kept_views : [];
+    var signature = JSON.stringify(reasons);
+    if (signature !== S.keptDrawn) {
+      S.keptDrawn = signature;
+      clear($("kept"));
+      reasons.forEach(function (reason) { make("li", "", reason, $("kept")); });
+    }
+    show($("kept"), reasons.length > 0);
+    show($("linked"), !!(plan && plan.unmonitored));
+    lock($("btn-monitor"), !!S.busy);
+  }
+
+  /* ---------------------------------------------------------------- the foot */
+  function hasReport(done) { return !!(done && (done.notes.length || done.failed.length)); }
+  function renamedAndMade(rows) {
+    var change = rows.filter(function (row) { return row.state === "change"; });
+    return {
+      renamed: change.filter(function (row) { return !row.linked && row.from !== row.to; }).length +
+        change.filter(function (row) { return row.what === "renamed"; }).length,
+      made: change.filter(function (row) { return row.what === "new"; }).length + change.filter(function (row) { return row.linked; }).length
+    };
+  }
+  // What pressing the button would do, in the button's own words.
+  function verbs() {
+    if (S.data.mode === "pair") return "Make both levels";
+    if (!S.plan || !S.plan.ready) return S.data.title;
+    var count = renamedAndMade(S.plan.rows);
+    if (count.renamed && count.made) return "Rename " + counted(count.renamed, "level") + ", add " + count.made;
+    if (count.renamed) return "Rename " + counted(count.renamed, "level");
+    if (count.made) return "Add " + counted(count.made, "level");
+    return "Set the level heads";
+  }
+  // Why the button can't be pressed: {words, style}.
+  function reason() {
+    var plan = S.plan;
+    if (plan.problem) return { words: plan.problem, style: distanceWrong() ? "problem" : "hint" };
+    if (S.data.mode === "pair") return { words: plan.pair.why, style: wrongField() ? "problem" : "hint" };
+    var all = plan.rows.every(function (row) { return row.state === "skip"; });
+    return { words: all ? ALL_LEFT_OUT : NOTHING, style: "hint" };
+  }
+  // What the foot says, and how: "problem", "hint" or plain.
+  function footNote() {
+    if (S.stuck) return S.done && !hasReport(S.done) ? { words: DONE, style: "hint" } : { words: STUCK, style: "problem" };
+    if (hasReport(S.done)) return { words: "" };
+    if (S.failed) return { words: (COULD_NOT[S.failed.method] || "Revit couldn't show this. ") + sentence(S.failed.reason) + " Press Try again.", style: "problem" };
+    if (S.why) return { words: S.why, style: S.why === CHANGED ? "hint" : "problem" };
+    if (!S.data || !S.plan) return { words: "" };
+    if (!S.plan.ready) return reason();
+    var steps = $("views").checked && S.plan.views ? " Two steps in Undo: the levels, then the plan views." : " One step in Undo.";
+    return { words: WHAT_IT_DOES[S.data.mode] + steps };
+  }
+  function locked() {
+    if (S.broken || S.done || S.busy) return true;
+    if (S.failed) return false;                   // pressing asks again
+    return !S.plan || !S.plan.ready;
+  }
+  function paintFoot() {
+    var note = $("note"), found = footNote(), run = $("btn-run");
+    text(note, found.words);
+    mark(note, "problem", found.style === "problem");
+    mark(note, "lv-hint", found.style === "hint");
+    show(note, !!found.words);
+    show(run, !hasReport(S.done));
+    lock(run, locked());
+    lock($("btn-cancel"), S.busy === "execute");
+    text($("btn-cancel"), S.done ? "Close" : "Cancel");
+    text($("run-label"), S.busy === "execute" || (S.done && !hasReport(S.done) && !S.stuck) ? "Working…" : S.failed ? "Try again" : S.data ? verbs() : $("run-label").textContent);
+  }
+
+  function paint() {
+    if (S.broken) return;
+    text($("tool-state"), S.data ? "" : S.failed ? "Project not read" : "Reading the project…");
+    if (hasReport(S.done)) { paintFoot(); return; }
+    $("main-body").inert = !S.data || S.busy === "execute" || !!S.done;
+    if (S.data) {
+      paintList();
+      paintPair();
+      paintDistance();
+      paintNames();
+      paintRest();
+    }
+    paintFoot();
+  }
+
+  /* ---------------------------------------------------------------- what is read out */
+  // Only what is other than the last time.
+  function say() {
+    clearTimeout(S.sayTimer);
+    if (!S.plan || S.broken) return;
+    var pair = S.plan.pair, note = footNote();
+    var now = {
+      head: $("headline").textContent,
+      names: pair && pair.names[0] ? pair.names.join(", ") + "." : "",
+      label: S.data.mode !== "pair" && S.plan.ready ? sentence(verbs()) : "",
+      note: note.style ? note.words : "",
+      extra: [S.data.no_parameter].concat(S.plan.heads).filter(Boolean).join(" ")
+    };
+    var parts = S.said ? [] : ["Ready."];
+    ["head", "names", "label", "note", "extra"].forEach(function (each) {
+      if (now[each] && (!S.said || now[each] !== S.said[each])) parts.push(each === "head" ? sentence(now[each]) : now[each]);
+    });
+    S.said = now;
+    if (parts.length) ui.announce(parts.join(" "));
+  }
+  function sayLater() {
+    clearTimeout(S.sayTimer);
+    S.sayTimer = setTimeout(say, SAY_MS);
+  }
+
+  /* ---------------------------------------------------------------- the project */
+  function defaultDistance() {
+    S.parameter = S.data.parameter || (S.data.parameters[0] ? S.data.parameters[0].name : "");
+  }
+  // Where the keyboard starts: at what is to be done first. With something chosen for the distance, that is the list.
+  function home() {
+    if (isPair()) $("floor").focus({ preventScroll: true });
+    else if (S.parameter) $("headline").focus({ preventScroll: true });
+    else $("typed").focus();
+  }
+  function focusDistance() {
+    var radio = Array.prototype.filter.call($("distance-options").querySelectorAll("input"), function (input) { return input.checked; })[0];
+    (S.parameter && radio ? radio : $("typed")).focus();
+  }
+  function read() {
+    if (S.broken || S.busy) return;
+    S.failed = null;
+    paint();
+    bridge.call("init_data").then(function (data) {
+      if (S.broken) return;
+      S.data = data;
+      text($("title"), data.title);
+      defaultDistance();
+      buildChoices();
+      $("make").checked = true;                 // a global parameter is made unless somebody says no
+      paint();
+      home();
+      requestPlan();
+    }, function (error) {
+      if (!S.broken) failed("init_data", error);
+    }).catch(breakDown);
+  }
+
+  /* ---------------------------------------------------------------- in Revit */
+  function release() {
+    S.busy = "";
+    $("main-body").inert = false;
+    ui.setState("ready");
+  }
+  function run() {
+    S.busy = "execute";
+    S.why = "";
+    S.failed = S.held = null;
+    S.seq += 1;                                   // an answer to an older question no longer counts
+    S.waiting = false;
+    clearTimeout(S.timer);
+    clearTimeout(S.sayTimer);
+    S.timer = null;
+    $("main-body").inert = true;
+    ui.setState("submitting");
+    ui.announce("Working.");
+    var asked = choices();
+    paint();
+    bridge.call("execute", { choices: asked }).then(function (result) {
+      if (S.broken) return;
+      release();
+      if (result && result.done) { finish(result.done); return; }
+      if (result && result.plan) {
+        S.plan = result.plan;
+        S.planKey = key();
+        S.why = CHANGED;
+      } else if (result && typeof result.why === "string") S.why = sentence(result.why);
+      else throw new Error("Revit did not say what happened.");
+      paint();
+      say();
+    }, function (error) {
+      if (S.broken) return;
+      release();
+      failed("execute", error);
+    }).catch(breakDown);
+  }
+  function finish(done) {
+    S.done = done;
+    if (!hasReport(done)) {
+      paint();
+      close();
+      return;
+    }
+    ["what", "distance", "names", "heads", "views-row", "linked"].forEach(function (id) { show($(id), false); });
+    text($("result-sentence"), done.sentence);
+    var failures = $("failed"), notes = $("notes");
+    clear(failures);
+    clear(notes);
+    done.failed.forEach(function (each) {
+      var item = make("li", "", "", failures), lead = each.name + ": ";
+      make("strong", "", each.name, item);
+      item.appendChild(document.createTextNode(": " + (each.why.indexOf(lead) === 0 ? each.why.slice(lead.length) : each.why)));
+    });
+    done.notes.forEach(function (note) { make("li", "", note, notes); });
+    show($("result-failed"), done.failed.length > 0);
+    show($("result-notes"), done.notes.length > 0);
+    show($("result"), true);
+    paint();
+    var words = [sentence(done.sentence)];
+    if (done.failed.length) words.push(done.failed.length === 1 ? "1 floor was not done." : done.failed.length + " floors were not done.");
+    if (done.notes.length) words.push(counted(done.notes.length, "note") + ".");
+    ui.announce(words.join(" "));
+    $("btn-cancel").focus();
+  }
+  function pickHeight() {
+    if (S.busy || S.broken || S.done || !S.data) return;
+    S.busy = "pick_height";
+    S.why = "";
+    S.failed = null;
+    paint();
+    bridge.call("pick_height").then(function (result) {
+      if (S.broken) return;
+      S.busy = "";
+      if (typeof result.height === "string") {
+        $("height").value = result.height;
+        S.clicked = true;
+        paint();
+        ($("floor").value.trim() ? $("btn-pick") : $("floor")).focus();
+        ui.announce("Height " + result.height + " above " + S.data.picked[0] + ".");
+        requestPlan();
+        return;
+      }
+      if (result.why) S.why = sentence(result.why);
+      paint();
+      $("btn-pick").focus();
+      if (result.why) ui.announce(S.why);
+    }, function (error) {
+      if (S.broken) return;
+      S.busy = "";
+      failed("pick_height", error);
+    }).catch(breakDown);
+  }
+  function copyMonitor() {
+    if (S.busy || S.broken || S.done || !S.data) return;
+    S.busy = "copy_monitor";
+    S.why = "";
+    S.failed = null;
+    paint();
+    bridge.call("copy_monitor").then(function (result) {
+      if (S.broken || !result.why) return;        // without a why the window closes
+      S.busy = "";
+      S.why = sentence(result.why);
+      paint();
+      ui.announce(S.why);
+    }, function (error) {
+      if (S.broken) return;
+      S.busy = "";
+      failed("copy_monitor", error);
+    }).catch(breakDown);
+  }
+
+  /* ---------------------------------------------------------------- the button */
+  // Goes to what can be changed.
+  function fix() {
+    if (S.plan.problem) {
+      S.choicesOpen = true;
+      paint();
+      focusDistance();
+      return;
+    }
+    if (isPair()) {
+      var wrong = wrongField() || ($("floor").value.trim() ? "height" : "floor");
+      $(wrong).focus();
+    } else $("headline").focus();
+  }
+  function retry() {
+    var method = S.failed.method;
+    S.failed = null;
+    paint();
+    if (method === "init_data") read();
+    else if (method === "plan") requestPlan();
+    else if (method === "execute") run();
+    else if (method === "pick_height") pickHeight();
+    else copyMonitor();
+  }
+  function press() {
+    if (S.broken || S.done || S.busy) return;
+    S.stuck = false;
+    if (S.failed) { retry(); return; }
+    if (!S.data) return;
+    if (S.timer || S.waiting || S.planKey !== key()) {
+      S.held = { told: S.plan ? told(S.plan) : "", same: S.planKey === key() };
+      S.why = "";
+      if (S.timer || !S.waiting) requestPlan();
+      return;
+    }
+    if (!S.plan.ready) {
+      paint();
+      fix();
+      ui.announce($("note").textContent);
+      return;
+    }
+    run();
+  }
+
+  /* ---------------------------------------------------------------- closing and keys */
+  function close() {
+    // While Revit writes, the window stays. A page that broke always closes.
+    if (!S.broken && S.busy === "execute") return;
+    bridge.close().catch(function (error) {
+      report("close failed: " + reasonOf(error), error.stack);
+      if (S.broken) return;
+      S.stuck = true;
+      paint();
+      ui.announce($("note").textContent);
+    });
+  }
+  // What is open closes first, then the window.
+  function escape(event) {
+    if (event.defaultPrevented || S.broken) return;
+    event.preventDefault();
+    if (event.repeat || S.busy) return;
+    if (S.namesOpen && !S.done) { closeNames(); return; }
+    if (S.choicesOpen && S.data.parameter && !S.done) {
+      S.choicesOpen = false;
+      paint();
+      $("btn-change-distance").focus();
+      return;
+    }
+    close();
+  }
+  function on(id, name, handler) { $(id).addEventListener(name, handler); }
+  // Enter in a field asks for the list at once. It never presses the button.
+  function enterInField(event) {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    if (S.timer) requestPlan();
+  }
+  function wire() {
+    on("height", "input", function () { S.clicked = false; });
+    ["floor", "height", "typed"].forEach(function (id) {
+      on(id, "input", typed);
+      on(id, "keydown", enterInField);
+    });
+    KEYS.forEach(function (each) {
+      on("name-" + each, "input", function () {
+        delete S.wrong[each];
+        S.saveFailed = false;
+        S.namesWhy = "";
+        paint();
+      });
+      on("name-" + each, "keydown", enterInField);
+    });
+    on("make", "change", chosen);
+    on("views", "change", chosen);
+    on("btn-change-distance", "click", function () {
+      S.choicesOpen = true;
+      paint();
+      focusDistance();
+    });
+    on("btn-names", "click", function () {
+      if (S.namesOpen) closeNames();
+      else openNames();
+    });
+    on("btn-save", "click", function () { keepNames(fieldValues()); });
+    on("btn-back", "click", function () { keepNames(copyOfFirm()); });
+    on("btn-pick", "click", pickHeight);
+    on("btn-monitor", "click", copyMonitor);
+    on("btn-run", "click", press);
+    on("btn-cancel", "click", close);
+    // A page that broke always closes: what it was waiting for no longer matters to it.
+    bridge.onCloseRequest(close);
+    // In Revit, Escape reaches the page as this event and not as a key.
+    window.addEventListener("{{ ns }}:escape", escape);
+    window.addEventListener("keydown", function (event) { if (event.key === "Escape") escape(event); });
+    // Somebody may have been in Revit meanwhile.
+    window.addEventListener("focus", function () {
+      if (!S.data || S.busy || S.done || S.broken || (S.failed && S.failed.method !== "plan")) return;
+      requestPlan();
+    });
+  }
+  function copyOfFirm() {
+    var values = {};
+    KEYS.forEach(function (each) { values[each] = S.data.names.firm[each]; });
+    return values;
+  }
+
+  wire();
+  $("main-body").inert = true;
+  if (!bridge.hosted) {
+    stop("This window needs Revit. Run the tool from its button.");
+    return;
+  }
+  read();
+}());

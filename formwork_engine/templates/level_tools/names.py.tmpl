@@ -15,8 +15,11 @@ FLOOR = u"{floor}"
 SEPARATORS = u" \t\r\n-_–—"            # between the name of a floor and what kind of level it is. The last two are dashes
 _BETWEEN = u"[\\s\\-_–—]"
 # In small letters, and looked for in ``fold``ed names. Not with re.IGNORECASE: .NET and Python don't agree on letters such as the long s, and what counts is the engine in Revit.
-_GENERAL = {SLAB: (r"t\.o\.s\.?", r"t\.o\.\s*slab", r"t\.?o\.?\s*struct(?:ure)?", r"tos", r"ssl", r"struct"), FINISH: (r"f\.f\.l\.?", r"f\.f\.?", r"ffl", r"fin\s+flr", r"fin", r"ff")}
-_GENERAL = dict((role, re.compile(u"(?:^|" + _BETWEEN + u"+)\\(?(?:" + u"|".join(words) + u")\\)?$")) for role, words in _GENERAL.items())
+_TRADE = {SLAB: (r"t\.o\.s\.?", r"t\.?o\.?\s*slab", r"t\.?o\.?\s*struct(?:ure)?", r"top\s+of\s+slab", r"top\s+of\s+struct(?:ure)?", r"tos", r"ssl", r"struct"),
+          FINISH: (r"f\.f\.l\.?", r"f\.f\.?", r"ffl", r"fin\.?\s+fl(?:oo)?r\.?", r"finish(?:ed)?\s+floor", r"fin", r"ff")}
+_ONLY_LAST = {SLAB: u"slab", FINISH: u"finish"}         # "Level 2 Slab" is one. "Slab on Grade" and "Finish Gallery" are floors
+_FIRST = dict((role, re.compile(u"^\\(?(?:" + u"|".join(words) + u")\\)?(?=" + _BETWEEN + u")")) for role, words in _TRADE.items())
+_LAST = dict((role, re.compile(u"(?:^|" + _BETWEEN + u"+)\\(?(?:" + u"|".join(words + (_ONLY_LAST[role],)) + u")\\)?$")) for role, words in _TRADE.items())
 
 
 def other(role):
@@ -39,6 +42,20 @@ def _begin(text):
     return sign + rest if sign in (u"-", u"\u2013") and rest[:1].isdigit() else rest
 
 
+def _by_trade(text):
+    """(FINISH, SLAB or None, the rest) by the words that the trade writes before or after the name of a floor. One that has words of both says nothing: (None, "")."""
+    folded, roles, start, end = fold(text), [], 0, len(text)
+    for role in ROLES:
+        first, last = _FIRST[role].search(folded), _LAST[role].search(folded)
+        if first is not None or last is not None:
+            roles.append(role)
+            start, end = first.end() if first is not None else 0, last.start() if last is not None else len(text)
+    if len(roles) != 1:
+        return None, u"" if roles else text
+    # In "FFL-01" the dash only stands between them, and in "FFL -1" it belongs to the floor.
+    return roles[0], (_begin(text[start + 1:end]) if start else text[:end])
+
+
 class Names(object):
     """``values`` are the names that count in the project, and ``firm`` the firm's: a project that changed its mind still has levels from before."""
 
@@ -59,12 +76,9 @@ class Names(object):
         for role, before, after in self._read:
             floor = self._between(name, folded, fold(before), fold(after))
             if floor:
-                return role, floor
-        for role in (SLAB, FINISH):
-            found = _GENERAL[role].search(folded)
-            if found:
-                return role, name[:found.start()]
-        return None, name
+                said, rest = _by_trade(floor)           # "FFL Level 2 TOS" is none of the two
+                return (role, rest) if said == role or rest == floor else (None, u"")
+        return _by_trade(name)
 
     @staticmethod
     def _between(name, folded, before, after):
