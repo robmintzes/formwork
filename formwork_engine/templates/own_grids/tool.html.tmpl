@@ -33,7 +33,6 @@
     <section class="og-part" aria-labelledby="workset-label">
       <label class="og-label" id="workset-label" for="workset">Ours are on the workset</label>
       <select class="og-wide" id="workset"></select>
-      <p class="ws-note" id="choose-hint" hidden>Choose the workset that has our grids and levels.</p>
       <div class="og-new" id="new-row" hidden>
         <label class="og-sublabel" for="new-name">Name of the new workset</label>
         <input class="og-wide" type="text" id="new-name" autocomplete="off" spellcheck="false">
@@ -42,7 +41,7 @@
         <svg class="og-warn__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
         <div class="og-warn__body">
           <p class="og-warn__words"><span class="sr-only">Warning: </span><span id="clash-words"></span></p>
-          <button class="btn btn--secondary og-own" id="btn-own" type="button">Use a workset of our own</button>
+          <button class="btn btn--secondary og-own" id="btn-own" type="button">Move ours to a workset of our own</button>
         </div>
       </div>
       <div id="move-row" hidden>
@@ -53,7 +52,7 @@
         <svg class="og-warn__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
         <p class="og-warn__words"><span class="sr-only">Warning: </span><span id="vanish-words"></span></p>
       </div>
-      <p class="ws-note" id="remembers" hidden>The project will remember this workset, and the level tools put new levels there.</p>
+      <p class="ws-note" id="remembers" hidden>The level tools will put new levels there, too.</p>
       <p class="ws-note" id="unloaded" hidden></p>
       <p class="ws-note" id="trouble" hidden></p>
     </section>
@@ -61,6 +60,7 @@
     <section class="og-part" aria-labelledby="templates-title">
       <h2 class="og-label" id="templates-title">View templates</h2>
       <p class="ws-note" id="no-templates" hidden>This project has no view templates that can have filters.</p>
+      <p class="og-there" id="filter-there" hidden></p>
       <div id="template-tools" hidden>
         <div class="ws-search">
           <svg class="ws-search__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
@@ -82,7 +82,6 @@
         <input class="og-wide" type="text" id="filter" autocomplete="off" spellcheck="false">
       </div>
     </div>
-    <p class="og-there" id="filter-there" hidden></p>
   </div>
 
   <div class="og-column" id="result" hidden>

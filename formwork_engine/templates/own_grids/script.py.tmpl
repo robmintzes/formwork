@@ -121,7 +121,7 @@ class OwnGridsWindow(WebToolWindow):
             return u"There is a view filter {} already, and it is for other things, too. Type another name under More.".format(found.Name)
         if found is None and not DB.FilterElement.IsNameUnique(self.doc, work.filter):
             return u"Something else is called {} already, such as a saved selection. Type another name under More.".format(work.filter)
-        return u"" if work.templates else u"Choose at least one view template."
+        return u""
 
     @expose
     def plan(self, choices=None):
@@ -136,6 +136,7 @@ class OwnGridsWindow(WebToolWindow):
                     views. "also": another view filter in it that hides ours, or ""}]
         moves       {"grids", "levels"} how many of this project's would go to the workset
         ours        {"grids", "levels"} how many of this project's would still be shown
+        left        {"grids", "levels"} how many of this project's are on another workset and stay there, so that they would be hidden, too
         same        [{"link", "grids", "levels"}] of the linked models whose grids and levels would still be shown, because they have a workset of that name, too
         remembers   whether the project would know this workset as the one for levels from then on, and the level tools put new ones there. Only when levels move
         vanish      [names] of the views in which that workset isn't shown, and the ones are on which our grids and levels are now: what moves can't be seen there anymore"""
@@ -144,7 +145,7 @@ class OwnGridsWindow(WebToolWindow):
         work, problem = self._work(choices)
         name = work.filter if work is not None else filter_name(True, True)
         there, ours, others = reader.filter_named(self.doc, name), {}, {}
-        found = {"problem": problem, "counted": work is not None, "filter": {"name": name, "there": there is not None, "also": [], "drops": []}, "moves": {GRIDS: 0, LEVELS: 0}, "ours": {GRIDS: 0, LEVELS: 0}, "same": [],
+        found = {"problem": problem, "counted": work is not None, "filter": {"name": name, "there": there is not None, "also": [], "drops": []}, "moves": {GRIDS: 0, LEVELS: 0}, "ours": {GRIDS: 0, LEVELS: 0}, "left": {GRIDS: 0, LEVELS: 0}, "same": [],
                  "remembers": False, "vanish": []}
         self.work = work
         if work is not None:
@@ -154,7 +155,7 @@ class OwnGridsWindow(WebToolWindow):
                 others[kind] = writer.to_move(self.doc, [kind], number)
                 keys = set(eid_int(each.Id) for each in others[kind])
                 ours[kind] = [each for each in reader.datums(self.doc, kind) if eid_int(each.Id) not in keys]
-                found["moves"][kind] = reader.number_of(self.doc, others[kind]) if work.moves else 0
+                found["moves" if work.moves else "left"][kind] = reader.number_of(self.doc, others[kind])
                 found["ours"][kind] = reader.number_of(self.doc, ours[kind]) + found["moves"][kind]
             found["remembers"] = work.remembers = found["moves"][LEVELS] > 0 and _low(work.workset) != _low(standards.read(self.doc)["workset"])
             if work.moves and workset is not None:
@@ -163,13 +164,16 @@ class OwnGridsWindow(WebToolWindow):
             if there is not None and not reader.says(there, work.kinds, number):
                 found["filter"].update(also=[each for key, each in reader.users_of(self.doc, there) if key not in work.templates], drops=[kind for kind in reader.kinds_of(there) or [] if kind not in work.kinds])
             found["problem"] = self._in_the_way(work, there, ours, others)
-        found.update(ready=not found["problem"], templates=reader.templates(self.doc, there, list(ours.values())))
+        found["templates"] = reader.templates(self.doc, there, list(ours.values()))
+        if not found["problem"] and not work.templates:
+            found["problem"] = u"Choose at least one view template." if found["templates"] else u"This project has no view templates to set. Make one in Revit, then run the tool again."
+        found["ready"] = not found["problem"]
         self.told = self._told(found, choices)
         return found
 
     @staticmethod
     def _told(found, choices):
-        return choices, dict((key, found[key]) for key in ("filter", "templates", "moves", "ours", "same", "problem", "remembers", "vanish"))
+        return choices, dict((key, found[key]) for key in ("filter", "templates", "moves", "ours", "left", "same", "problem", "remembers", "vanish"))
 
     @expose
     def execute(self, choices=None):
@@ -190,8 +194,7 @@ class OwnGridsWindow(WebToolWindow):
             notes.append(u"This project won't remember the workset {} for other tools. {}".format(work.workset, done["forgets"]))
         left = [each["name"] for each in found["templates"] if each["id"] in work.templates and not each["controls"]]
         if left:
-            notes.append(u"{} which filters a view has, so nothing changes in {} views: {}.".format(
-                u"This view template doesn't say" if len(left) == 1 else u"These view templates don't say", u"its" if len(left) == 1 else u"their", u", ".join(left[:12])))
+            notes.append(u"{} control filters, so {} views won't change.".format(u", ".join(left[:12]) + (u" doesn't" if len(left) == 1 else u" don't"), u"its" if len(left) == 1 else u"their"))
         moved = [u"{} moved to the workset {}".format(counted(done["moved"], u"grid or level", u"grids and levels"), work.workset)] * bool(done["moved"])
         sentence = u"{} set.".format(counted(done["done"], "view template")) if not moved else u"{} set, {}.".format(counted(done["done"], "view template"), moved[0])
         return {"done": {"sentence": sentence, "notes": notes + [u"Revit says: {}".format(each) for each in sorted(set(warnings))], "failed": [{"name": name, "why": why} for name, why in done["failed"]]}}

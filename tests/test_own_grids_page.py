@@ -174,7 +174,7 @@ const asked = () => last("plan").kwargs.choices;
 async function checkAll() { tap($("btn-all")); await serve(); }
 
 const OWN = NAME + " Levels and Grids";
-const CLASH = "ARCH has a workset of this name, too, so its 7 grids and 3 levels would still show. Revit goes by the name.";
+const CLASH = "The linked model ARCH also has a workset called Shared Levels and Grids, so its 7 grids and 3 levels would still show.";
 const NO_TEMPLATES = "Choose at least one view template.";
 const CHOOSE = "Choose the workset that has our grids and levels.";
 const MOVED = "Something has changed in Revit. Look again, then press again.";
@@ -314,16 +314,16 @@ assert.equal(document.activeElement.id, "grids");
 assert.deepEqual(menu(), ["Choose a workset", "Shared Levels and Grids: 5 grids, 2 levels", "Shell: 1 grid", "New workset…"]);
 assert.equal($("workset").value, "w:Shared Levels and Grids");
 assert.ok($("workset").children[0].disabled);
-assert.ok(!shown("choose-hint") && !shown("new-row"));
+assert.ok(!shown("new-row"));
 assert.deepEqual(asked(), {grids: true, levels: true, workset: "Shared Levels and Grids", make: false, move: false, filter: "", templates: []});
 await serve();
 assert.equal(clash(), CLASH);
 assert.equal($("clash").querySelector(".sr-only").textContent, "Warning: ");
 assert.ok(shown("btn-own"));
 assert.ok(shown("move-row")); assert.equal($("move-words").textContent, "Move all grids and levels of this project to it");
-assert.equal($("move-note").textContent, "1 grid is on another workset, and would be hidden.");
+assert.equal($("move-note").textContent, "1 grid of ours is on another workset, so it would be hidden, too. Check this to keep it.");
 assert.ok(!$("move").checked);
-assert.equal(words("unloaded"), "1 linked model isn't loaded, so nobody can look into it.");
+assert.equal(words("unloaded"), "1 linked model isn't loaded, so its grids and levels weren't checked.");
 assert.equal(words("filter-there"), ""); assert.ok(!shown("remembers") && !shown("trouble"));
 assert.equal(line(), NO_TEMPLATES); assert.equal(label(), "Set view templates"); assert.ok(locked(run()));
 assert.equal(run().getAttribute("aria-describedby"), "line");
@@ -336,12 +336,11 @@ assert.equal(said(CLASH), 1, "what was heard isn't said again");
         self.run_page(r'''
 await open();
 assert.equal($("workset").value, "");
-assert.equal(words("choose-hint"), CHOOSE);
 assert.ok(!shown("move-row")); assert.equal(clash(), "");
 assert.equal(line(), CHOOSE); assert.ok(locked(run()));
 assert.equal(spoken[spoken.length - 1], "Ready. " + CHOOSE);
 choose("w:Grids"); await serve();
-assert.ok(!shown("choose-hint")); assert.equal(line(), NO_TEMPLATES);
+assert.equal(line(), NO_TEMPLATES);
 ''', query="missing")
 
     def test_a_project_with_one_of_our_own_and_no_links_has_nothing_to_warn_of(self):
@@ -367,14 +366,14 @@ class WorksetTests(NodeCase):
         self.run_page(r'''
 await open();
 tap($("levels")); await serve();
-assert.equal(clash(), "ARCH has a workset of this name, too, so its 7 grids would still show. Revit goes by the name.");
+assert.equal(clash(), "The linked model ARCH also has a workset called Shared Levels and Grids, so its 7 grids would still show.");
 tap($("levels")); tap($("grids")); await settle();
-assert.equal(clash(), "ARCH has a workset of this name, too, so its 3 levels would still show. Revit goes by the name.");
+assert.equal(clash(), "The linked model ARCH also has a workset called Shared Levels and Grids, so its 3 levels would still show.");
 tap($("grids")); await serve();
 await control("two_models_of_that_name");
 tap($("levels")); tap($("levels")); await settle();
-assert.equal(clash(), "ARCH and MEP have a workset of this name, too, so their 9 grids and 4 levels would still show. Revit goes by the name.");
-assert.equal(said("ARCH and MEP have"), 1);
+assert.equal(clash(), "The linked models ARCH and MEP also have a workset called Shared Levels and Grids, so their 9 grids and 4 levels would still show.");
+assert.equal(said("ARCH and MEP also have"), 1);
 // A workset that a model has, with nothing of the kind on it, is no trouble.
 choose("w:Shell"); await serve();
 assert.equal(clash(), "");
@@ -392,8 +391,8 @@ assert.equal(said("A workset of our own is chosen."), 1);
 assert.deepEqual([asked().make, asked().workset, asked().move], [true, OWN, true]);
 await serve();
 assert.equal(clash(), ""); assert.ok(!shown("btn-own"));
-assert.equal($("move-note").textContent, "6 grids, 2 levels are on other worksets.");
-assert.equal(line(), "Makes the workset " + OWN + ", moves 6 grids and 2 levels to it, and hides other grids and levels in 3 view templates.");
+assert.equal($("move-note").textContent, "6 grids and 2 levels are on other worksets.");
+assert.equal(line(), "Makes the workset " + OWN + ", moves 6 grids and 2 levels to it, and hides linked models' grids and levels in 2 views (3 view templates).");
 assert.equal(label(), "Set 3 view templates"); assert.ok(!locked(run()));
 ''')
 
@@ -446,11 +445,11 @@ await checkAll();
 tap($("levels")); await serve();
 assert.equal($("move-words").textContent, "Move all grids of this project to it");
 tap($("move")); assert.equal(asked().move, true); await serve();
-assert.equal(line(), "Moves 1 grid to the workset Shared Levels and Grids and hides other grids in 3 view templates.");
+assert.equal(line(), "Moves 1 grid to the workset Shared Levels and Grids and hides linked models' grids in 2 views (3 view templates). ARCH's 7 grids still show.");
 // With levels alone there is none elsewhere, so there is nothing to move, and nothing is sent to move.
 tap($("levels")); tap($("grids")); await settle();
 assert.ok(!shown("move-row")); assert.equal(asked().move, false);
-assert.equal(line(), "Hides other levels in 3 view templates.");
+assert.equal(line(), "Hides linked models' levels in 2 views (3 view templates). ARCH's 3 levels still show.");
 ''')
 
     def test_views_that_dont_show_the_workset(self):
@@ -483,8 +482,8 @@ class TemplateTests(NodeCase):
         self.run_page(r'''
 await open();
 assert.deepEqual(names(), ["Ceiling Plan", "Elevation", "Finish Plan", "Working"]);
-assert.deepEqual(names().map(kindOf), ["Ceiling plan", "Elevation", "Floor plan, 2 views", "Floor plan"]);
-assert.deepEqual(names().map(note), ["Hides them already", "", "Hides them already", "Leaves filters to its views, so nothing would change"]);
+assert.deepEqual(names().map(kindOf), ["Ceiling plan, no views", "Elevation, no views", "Floor plan, 2 views", "Floor plan, no views"]);
+assert.deepEqual(names().map(note), ["Hides them already", "", "Hides them already", "Doesn't control filters, so its views won't change"]);
 assert.ok(!shown("no-templates")); assert.ok(shown("template-tools"));
 ''', query="there")
 
@@ -499,7 +498,7 @@ await flush(); await serve("init_data");
 const message = waiting("plan"), reply = await python(message);
 reply.result.templates[0].kind = "Walkthrough";
 await answer(message, reply.result);
-assert.equal(kindOf(names()[0]), "");
+assert.equal(kindOf(names()[0]), "no views");
 ''')
 
     def test_search_check_all_and_the_count(self):
@@ -582,13 +581,13 @@ tap($("more")); assert.ok(!shown("more-panel"));
     def test_one_that_other_views_have_is_said_when_more_is_folded(self):
         self.run_page(r'''
 await open();
-const THERE = "There is a view filter of this name already. It changes in Ceiling Plan and Finish Plan, too.";
+const THERE = "Ceiling Plan and Finish Plan share this view filter, so they will hide the same grids and levels.";
 assert.ok(!shown("more-panel")); assert.equal(words("filter-there"), THERE); assert.equal(said(THERE), 1);
 await control("one_user_of_the_filter");
 tap($("more")); type("filter", "Mine"); await wait(150); await serve();
 assert.equal(words("filter-there"), "", "there is none of that name");
 type("filter", ""); await wait(150); await serve();
-assert.equal(words("filter-there"), "There is a view filter of this name already. It changes in Finish Plan, too.");
+assert.equal(words("filter-there"), "Finish Plan has this view filter, so it will hide the same grids and levels.");
 await control("no_user_of_the_filter");
 tap(box("Finish Plan")); await serve();
 assert.equal(words("filter-there"), "", "nothing else is changed by one that nothing has");
@@ -636,7 +635,7 @@ assert.equal(open_calls().length, 2);
 await serve();                              // for both kinds: too late
 assert.equal(line(), NO_TEMPLATES);
 await serve();
-assert.equal(line(), "Hides other grids in 1 view template.");
+assert.equal(line(), "Hides linked models' grids in 2 views (1 view template). Also hides 1 grid of ours. ARCH's 7 grids still show.");
 ''')
 
     def test_done_without_anything_to_say_closes_the_window(self):
@@ -674,7 +673,7 @@ await open();
 tap(box("Working")); await serve();
 tap(run()); await serve("execute");
 assert.equal(sent("close_window").length, 0);
-assert.deepEqual($("notes").children.map(li => li.textContent), ["This view template doesn't say which filters a view has, so nothing changes in its views: Working."]);
+assert.deepEqual($("notes").children.map(li => li.textContent), ["Working doesn't control filters, so its views won't change."]);
 assert.ok(shown("notes-part")); assert.ok(!shown("failed-part"));
 windowEvent(NS + ":escape"); assert.equal(sent("close_window").length, 1);
 ''')

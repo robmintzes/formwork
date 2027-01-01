@@ -12,7 +12,7 @@
     FloorPlan: "Floor plan", CeilingPlan: "Ceiling plan", Elevation: "Elevation", Section: "Section", ThreeD: "3D view",
     Detail: "Detail", DraftingView: "Drafting view", AreaPlan: "Area plan", EngineeringPlan: "Structural plan", Legend: "Legend"
   };
-  var HAS = "Hides them already", LEFT = "Leaves filters to its views, so nothing would change";
+  var HAS = "Hides them already", LEFT = "Doesn't control filters, so its views won't change";
   var MOVED = "Something has changed in Revit. Look again, then press again.";
   var WAIT = "Still looking at the project. Press again in a moment.";
   var STUCK = "This window didn't close. Use the X in its corner.";
@@ -127,8 +127,12 @@
     if (!links.length) return "";
     var sum = links.reduce(function (all, each) { return { grids: all.grids + each.grids, levels: all.levels + each.levels }; }, { grids: 0, levels: 0 });
     var many = links.length > 1;
-    return listed(links.map(function (each) { return each.link; })) + (many ? " have" : " has") + " a workset of this name, too, so " +
-      (many ? "their " : "its ") + amounts(sum, " and ") + " would still show. Revit goes by the name.";
+    return (many ? "The linked models " : "The linked model ") + listed(links.map(function (each) { return each.link; })) + (many ? " also have" : " also has") + " a workset called " +
+      tidy(S.asked.workset) + ", so " + (many ? "their " : "its ") + amounts(sum, " and ") + " would still show.";
+  }
+  // The same for the foot, in a few words.
+  function stillWords() {
+    return S.plan.same.filter(function (each) { return each.grids + each.levels > 0; }).map(function (each) { return " " + each.link + "'s " + amounts(each, " and ") + " still show."; }).slice(0, 2).join("");
   }
   // Whether the last answer was worked out for choices that Python could work with.
   function workable() { return !!S.plan && S.plan.counted; }
@@ -143,25 +147,28 @@
   function thereWords() {
     var filter = S.plan && S.plan.filter;
     if (!filter || !filter.also.length) return "";
-    return "There is a view filter of this name already. It changes in " + some(filter.also) + ", too." +
-      (filter.drops.length ? " It won't hide other " + filter.drops.join(" and ") + " there anymore." : "");
+    var one_ = filter.also.length === 1;
+    return some(filter.also) + (one_ ? " has" : " share") + " this view filter, so " + (one_ ? "it" : "they") + " will hide the same " + word() + "." +
+      (filter.drops.length ? " Other " + filter.drops.join(" and ") + " will show there again." : "");
   }
   // What pressing the button does, in a sentence.
   function doesWords() {
     var asked = S.asked, moves = amounts(S.plan.moves, " and "), parts = [];
     if (asked.make) parts.push("makes the workset " + tidy(asked.workset));
     if (moves) parts.push("moves " + moves + " to " + (asked.make ? "it" : "the workset " + tidy(asked.workset)));
-    var hides = "hides other " + word() + " in " + templatesWords(asked.templates.length);
+    var number = asked.templates.length, views = S.plan.templates.reduce(function (sum, each) { return asked.templates.indexOf(each.id) >= 0 && each.controls ? sum + each.views : sum; }, 0);
+    var hides = "hides linked models' " + word() + " in " + (views ? one(views, "view") + " (" + templatesWords(number) + ")" : templatesWords(number));
     var words = !parts.length ? hides : parts.join(", ") + (parts.length > 1 ? ", and " : " and ") + hides;
-    words = words.charAt(0).toUpperCase() + words.slice(1) + ".";
-    return thereWords() ? words + " Changes the view filter wherever it is used." : words;
+    var left = amounts(S.plan.left, " and ");
+    return words.charAt(0).toUpperCase() + words.slice(1) + "." + (left ? " Also hides " + left + " of ours." : "") + stillWords();
   }
 
   /* ---------------------------------------------------------------- what is on screen */
   function paintMenu() {
     var menu = $("workset"), options = [["", "Choose a workset"]];
     S.data.worksets.forEach(function (each) {
-      options.push([PREFIX + each.name, each.name + ": " + (amounts(each, ", ") || "no grids or levels")]);
+      var name = each.name.length > 36 ? each.name.slice(0, 34) + "…" : each.name;         // or the numbers are cut off
+      options.push([PREFIX + each.name, name + ": " + (amounts(each, ", ") || "no grids or levels")]);
     });
     options.push([NEW, "New workset…"]);
     var key = JSON.stringify(options);
@@ -179,7 +186,6 @@
   }
   function paintWorkset() {
     paintMenu();
-    show($("choose-hint"), !S.make && !chosen());
     show($("new-row"), S.make);
     var words = clashWords();
     text($("clash-words"), words);
@@ -191,7 +197,9 @@
     $("move").checked = S.move && move;
     text($("move-words"), "Move all " + word() + " of this project to it");
     var total = numbers.grids + numbers.levels;
-    text($("move-note"), move ? amounts(numbers, ", ") + (total === 1 ? " is on another workset" : " are on other worksets") + (S.move ? "." : ", and would be hidden.") : "");
+    text($("move-note"), !move ? "" : S.move ? amounts(numbers, " and ") + (total === 1 ? " is on another workset." : " are on other worksets.") :
+      amounts(numbers, " and ") + " of ours " + (total === 1 ? "is on another workset, so it would be hidden, too. Check this to keep it." : "are on other worksets, so they would be hidden, too. Check this to keep them."));
+    $("move-note").classList[move && !S.move ? "add" : "remove"]("og-move-note--risk");
     var vanish = vanishWords();
     text($("vanish-words"), vanish);
     show($("vanish"), !!vanish);
@@ -199,8 +207,8 @@
     text($("trouble"), S.data.trouble);
     show($("trouble"), !!S.data.trouble);
     var unloaded = S.data.unloaded;
-    text($("unloaded"), !unloaded ? "" : unloaded === 1 ? "1 linked model isn't loaded, so nobody can look into it." :
-      unloaded + " linked models aren't loaded, so nobody can look into them.");
+    text($("unloaded"), !unloaded ? "" : unloaded === 1 ? "1 linked model isn't loaded, so its grids and levels weren't checked." :
+      unloaded + " linked models aren't loaded, so their grids and levels weren't checked.");
     show($("unloaded"), !!unloaded);
   }
 
@@ -227,7 +235,7 @@
       var words = make("span", "og-template__words", "", label);
       make("span", "og-template__name", each.name, words);
       var kind = KINDS[each.kind] || "";
-      if (kind || each.views) make("span", "og-template__kind", [kind, each.views ? one(each.views, "view") : ""].filter(Boolean).join(", "), words);
+      make("span", "og-template__kind", [kind, each.views ? one(each.views, "view") : "no views"].filter(Boolean).join(", "), words);
       var note = !each.controls ? LEFT : each.also ? "Its view filter " + each.also + " hides ours, too" : each.has ? HAS : "";
       if (note) make("span", "og-template__note", note, words);
       row.setAttribute("data-find", (each.name + " " + kind).toLowerCase());
@@ -276,8 +284,8 @@
     var words = S.busy === "run" ? "Revit is setting the view templates." :
       !S.data ? (S.failed ? "The project is not read." : "Reading the project…") :
       !plan ? (S.failed ? "Revit didn't answer." : "Looking at the project…") :
-      plan.problem ? plan.problem : S.stale || S.failed ? "" : doesWords();
-    if (words || !S.stale) text(line, words);                  // the last sentence stays while Revit looks again
+      S.failed ? "" : plan.problem ? plan.problem : S.stale ? "" : doesWords();
+    if (words || !S.stale || S.failed) text(line, words);      // the last sentence stays while Revit looks again
     show(line, !!line.textContent);
     text($("news"), S.news);
     show($("news"), !!S.news);

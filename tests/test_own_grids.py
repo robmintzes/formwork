@@ -100,7 +100,9 @@ class PlanTests(GridsCase):
     def test_what_will_be_shown(self) -> None:
         found = self.plan()
         self.assertEqual((found["ours"], found["moves"], found["same"]), ({"grids": 5, "levels": 2}, {"grids": 0, "levels": 0}, [{"link": "ARCH", "grids": 7, "levels": 3}]))
+        self.assertEqual(found["left"], {"grids": 1, "levels": 0}, "and the one that wouldn't")
         found = self.plan(levels=False, move=True)
+        self.assertEqual(found["left"], {"grids": 0, "levels": 0})
         self.assertEqual((found["ours"], found["moves"], found["same"]), ({"grids": 6, "levels": 0}, {"grids": 1, "levels": 0}, [{"link": "ARCH", "grids": 7, "levels": 0}]))
         found = self.plan(workset=OWN, make=True)
         self.assertEqual((found["ours"], found["same"], found["ready"]), ({"grids": 0, "levels": 0}, [], False), "nothing is on a new workset yet")
@@ -144,6 +146,11 @@ class PlanTests(GridsCase):
                          [("Ceiling Plan", "CeilingPlan", 0, False, True), ("Elevation", "Elevation", 0, False, True), ("Finish Plan", "FloorPlan", 2, False, True), ("Working", "FloorPlan", 0, False, False)], "one of a schedule takes no filters")
         self.doc.templates["Elevation"].knows = False
         self.assertFalse(self.plan()["templates"][1]["controls"], "one of a kind that has no such parameter")
+
+    def test_a_project_without_view_templates(self) -> None:
+        for each in self.doc.templates.values():
+            del self.doc.elements[each.Id]
+        self.assertEqual(self.window.plan({**self.choices(), "templates": []})["problem"], "This project has no view templates to set. Make one in Revit, then run the tool again.")
 
     def test_another_filter_that_hides_ours(self) -> None:
         self.doc.changing += 1
@@ -338,7 +345,7 @@ class RunTests(GridsCase):
         self.assertEqual(entity.values["text"], "?")
 
     def test_a_template_that_leaves_filters_to_its_views(self) -> None:
-        self.assertEqual(self.run_it("Working", "Finish Plan")["notes"], ["This view template doesn't say which filters a view has, so nothing changes in its views: Working."])
+        self.assertEqual(self.run_it("Working", "Finish Plan")["notes"], ["Working doesn't control filters, so its views won't change."])
 
     def test_what_somebody_else_has(self) -> None:
         self.doc.held = {self.doc.templates["Elevation"].Id: "jdoe"}
