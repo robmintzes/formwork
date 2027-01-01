@@ -1273,7 +1273,9 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
   without the global parameter can use another one, have one made, or do with a typed distance.
 - **Changed:** what will happen is in one window before anything is written. In the source, a question comes before it and a report after it. Level Pair and the other two have that window together.
 - **Changed:** a level head that comes along with a level of a linked model is taken out again when no level has it in the end. The source leaves it there, and says so.
-- **Changed:** when a level that was there before isn't where it was in the end, everything is taken back, and not only one floor.
+- **Changed:** when a level that was there before isn't where it was in the end, everything is taken back, and not only one floor. That goes for all levels in the project.
+- **Changed:** a level here only stands for a linked one at the same height. Revit says which model a level monitors, and not which level in it. The source also took one with a similar name at another height, and said so.
+- **Changed:** a name that the tool makes has to be one that it can read again, and a floor has one finish level and one slab level: a second one is refused.
 - **Verification:** `tests/test_level_tools_rules.py`; `tests/test_level_tools_run.py` on a stand-in for Revit; `tests/test_level_tools_page.py`; `tests/test_revit_standards.py` for the names; its Python on pyRevit's IronPython on both .NET runtimes.
   **The port has not been run in Revit.**
 

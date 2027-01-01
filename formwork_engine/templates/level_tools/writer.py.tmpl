@@ -21,10 +21,10 @@ SAME = 1e-6             # feet. A level that Revit has moved by more isn't where
 
 class Setup(object):
     """What counts for all floors: ``distance`` is in feet, ``parameter`` is the name of the global parameter that says it, or "" for one that was typed, ``makes`` whether that parameter is still to be made, and
-    ``workset`` the name of the one for levels. ``view`` is where the dimensions go."""
+    ``workset`` the name of the one for levels. ``view_id`` is where the dimensions go."""
 
-    def __init__(self, view, distance, parameter, makes, workset):
-        self.view, self.distance, self.parameter, self.makes, self.workset = view, distance, parameter, makes, workset
+    def __init__(self, view_id, distance, parameter, makes, workset):
+        self.view_id, self.distance, self.parameter, self.makes, self.workset = view_id, distance, parameter, makes, workset
 
 
 class KeepTheProjects(DB.IDuplicateTypeNamesHandler):
@@ -115,13 +115,11 @@ def _copy_linked(doc, linked, up, name, done):
 
 
 def _put_away_heads(doc, name, done):
-    """Take the level heads out again that came along from a linked model, but for those that a level has. Each in a transaction of its own, so that one that Revit wants to keep costs nothing else."""
+    """Take the level heads out again that came along from a linked model, but for those that a level has: it would go with it. Each in a transaction of its own, so that one that Revit wants to keep costs nothing else."""
     for key in done.came:
         head = reader.name_of(doc.GetElement(key))
 
         def take_out():
-            if any(level.GetTypeId() == key for level in DB.FilteredElementCollector(doc).OfClass(DB.Level)):
-                raise Refused(u"A level has it.")
             if [eid_int(each) for each in doc.Delete(key)] != [eid_int(key)]:
                 raise Refused(u"More would go with it.")
         if tried(lambda: in_transaction(doc, name, take_out, []))[1]:
@@ -129,11 +127,9 @@ def _put_away_heads(doc, name, done):
 
 
 def _give_head(level, kind):
-    """Give a level a head: whether it had another one."""
-    if kind is None or eid_int(level.GetTypeId()) == kind:
-        return False
-    level.ChangeTypeId(eid(kind))
-    return True
+    """Give a level a head, when there is one for it."""
+    if kind is not None and eid_int(level.GetTypeId()) != kind:
+        level.ChangeTypeId(eid(kind))
 
 
 def _tie(doc, view, upper, lower, parameter):
@@ -166,11 +162,11 @@ def _expect(level, z):
 # -- the floors ------------------------------------------------------------------------------------------------
 
 class Made(object):
-    """What became of a floor: ``renamed`` {id of a level: (its old name, its new one)}, ``made`` {id of a new level: its height}, ``headed`` whether a level got another head, ``loose`` the name of one that was there, isn't
-    pinned and is tied to a new one now, or "", ``notes`` [sentences], and ``came`` the ids of level heads that came along from a linked model."""
+    """What became of a floor: ``renamed`` {id of a level: (its old name, its new one)}, ``made`` {id of a new level: its height}, ``loose`` the name of one that was there, isn't pinned and is
+    tied to a new one now, or "", ``notes`` [sentences], and ``came`` the ids of level heads that came along from a linked model."""
 
     def __init__(self):
-        self.renamed, self.made, self.headed, self.loose, self.notes, self.came = {}, {}, False, u"", [], []
+        self.renamed, self.made, self.loose, self.notes, self.came = {}, {}, u"", [], []
 
 
 def _standing(doc):
@@ -212,7 +208,7 @@ def _floor(doc, floor, setup, twin):
         done.made[eid_int(level.Id)] = floor.picked.z
         if doc.IsWorkshared:
             _put_on(doc, level, reader.workset_named(doc, setup.workset), setup.workset, done)
-    done.headed = _give_head(level, floor.head)
+    _give_head(level, floor.head)
     if floor.makes_partner:
         partner = _copy_linked(doc, twin, floor.partner_z - twin.z, floor.partner_name, done) if twin is not None else _copy(doc, level, floor.partner_z - floor.picked.z, floor.partner_name)
         done.made[eid_int(partner.Id)] = floor.partner_z
@@ -222,11 +218,11 @@ def _floor(doc, floor, setup, twin):
     elif floor.partner is not None:
         partner = _rename(doc, floor.partner, floor.partner_name, done)
     if partner is not None:
-        done.headed = _give_head(partner, floor.partner_head) or done.headed
+        _give_head(partner, floor.partner_head)
     doc.Regenerate()
     if floor.makes_partner and setup.parameter:
         upper, lower = (partner, level) if floor.role == SLAB else (level, partner)
-        why = _tie(doc, setup.view, upper, lower, _parameter(doc, setup.parameter))
+        why = _tie(doc, doc.GetElement(setup.view_id), upper, lower, _parameter(doc, setup.parameter))
         done.notes += [why] * bool(why)
         done.loose = floor.name if not why and floor.source is not None and not level.Pinned else u""
         doc.Regenerate()                # the parameter moves what is tied to it, and may only have moved what is new
@@ -293,11 +289,8 @@ def write_pair(doc, name, reference, both, heights, heads, setup, warnings, more
             levels.append(level)
         doc.Regenerate()
         if setup.parameter:
-            why = _tie(doc, setup.view, levels[0], levels[1], _parameter(doc, setup.parameter))
+            why = _tie(doc, doc.GetElement(setup.view_id), levels[0], levels[1], _parameter(doc, setup.parameter))
             done.notes += [why] * bool(why)
-            doc.Regenerate()
-        for level, z in zip(levels, heights):
-            _expect(level, z)
         return done
 
     def all_of_it():
@@ -331,8 +324,6 @@ def rename_views(doc, name, wanted, warnings):
                 refusals.append(u"The view {} keeps its name: {}".format(view.Name, why))
             done += not why
         return done, refusals
-    if not free:
-        return 0, kept
     try:
         done, refusals = in_transaction(doc, name, rename, warnings)
     except Refused as reason:

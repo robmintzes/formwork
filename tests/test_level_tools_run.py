@@ -117,6 +117,9 @@ class FinishTests(LevelsCase):
         self.doc.arch.source.elements[self.doc.arch.source.level("ROOF").kind].base = 2
         self.run_it("finish", linked=("ROOF",))
         self.assertEqual([self.head(name) for name in ("ROOF TOS", "ROOF FFL")], ["8mm Head", "AFF Head"], "two slab heads, and none that measures from there")
+        del self.doc.elements[self.doc.heads["TOS Head - Survey"].Id]
+        self.run_it("finish", linked=("LEVEL 10",))
+        self.assertEqual([self.head(name) for name in ("LEVEL 10 TOS", "LEVEL 10 FFL")], ["TOS Head", "AFF Head"], "the firm's, when there is just one: these levels have shown no number here yet")
 
     def test_only_the_heads(self) -> None:
         self.doc.level("Level 3 TOS").kind = self.doc.heads["Circle Head"].Id
@@ -158,6 +161,7 @@ class FinishTests(LevelsCase):
                          [("Finish Plan", "FloorPlan"), ("Level 1", "FloorPlan"), ("Level 2 TOS", "CeilingPlan"), ("Level 2 TOS", "FloorPlan")])
         self.assertEqual(self.doc.steps, ["Add Finish Levels"])
         revit_levels.ViewPlan(self.doc, "Penthouse", "FloorPlan", self.doc.level("Penthouse"), template=True)
+        revit_levels.ViewPlan(self.doc, "Areas", "AreaPlan", self.doc.level("Penthouse"), template=True)
         revit_levels.ViewPlan(self.doc, "Penthouse", "CeilingPlan", self.doc.level("Penthouse"), primary=self.doc.section)
         self.assertEqual(self.open("finish", "Penthouse").plan(OFFSET)["views"], 0, "a template, and one that depends on another")
         self.run_it("finish", "Level 1")
@@ -233,6 +237,16 @@ class FinishTests(LevelsCase):
             with mock.patch.object(self.tool.writer, "_put_away_heads", lambda doc, name, done: setattr(penthouse, "ProjectElevation", 61.0)):
                 self.assertEqual(window.execute(choices), {"why": why})
             self.assertEqual(self.doc.levels(), self.before, "also one that nobody has picked")
+
+    def test_a_new_level_that_moves_costs_its_floor(self) -> None:
+        real = revit_levels.GlobalParameter.LabelDimension
+
+        def upper(parameter, key):
+            real(parameter, key)
+            self.doc.GetElement(key).both[0].ProjectElevation += 0.01 * (self.doc.GetElement(key).both[0].Name == "Level 1 FFL")
+        with mock.patch.object(revit_levels.GlobalParameter, "LabelDimension", upper):
+            done = self.run_it("finish", "Level 1", "Penthouse")
+        self.assertEqual((done["sentence"], done["failed"]), ("1 level renamed, 1 made.", [{"name": "Level 1", "why": "Level 1 FFL would not be at the height that it should have."}]))
 
     def test_a_level_goes_on_monitoring(self) -> None:
         window = self.open("finish", "Level 2")
@@ -470,6 +484,8 @@ class PairTests(LevelsCase):
         self.assertEqual(window.execute(choices)["done"], {"sentence": "Level 4 FFL and Level 4 TOS are made.", "notes": [], "failed": []})
         self.assertEqual(self.new(), {"Level 4 TOS": round(34 - THIRD, 6), "Level 4 FFL": 34.0})
         self.assertEqual((self.head("Level 4 FFL"), self.head("Level 4 TOS"), len(self.doc.offset.labels), self.doc.steps), ("AFF Head", "TOS Head", 1, ["Level Pair"]))
+        with self.assertRaisesRegex(ValueError, "done already"):
+            window.plan(choices)
 
     def test_what_is_still_missing(self) -> None:
         window = self.open("pair", "Level 2")

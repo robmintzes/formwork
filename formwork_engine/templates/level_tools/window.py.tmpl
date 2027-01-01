@@ -141,7 +141,6 @@ class LevelsWindow(WebToolWindow):
             standards.write(self.doc, values, [], replaces=True)
         except Refused as reason:
             return {"why": u"{}".format(reason)}
-        self.told = None
         return {"data": self.init_data()}
 
     def _distance(self, choices):
@@ -170,7 +169,7 @@ class LevelsWindow(WebToolWindow):
 
     def _setup(self, distance):
         feet, parameter, makes, _ = distance
-        return writer.Setup(self.doc.GetElement(self.view_id), feet, parameter, makes, standards.read(self.doc)["workset"])
+        return writer.Setup(self.view_id, feet, parameter, makes, standards.read(self.doc)["workset"])
 
     def _heads(self):
         """(head(role, level, is_new=False), [why a level doesn't get one]). ``head`` is the id of the level type that a level gets, or None. ``level`` is it, or the one that it is a copy of."""
@@ -249,10 +248,10 @@ class LevelsWindow(WebToolWindow):
         def plain(value):
             if isinstance(value, (list, tuple)):
                 return [plain(each) for each in value]
-            if isinstance(value, (plan.Floor, plan.Level, plan.Linked)):
+            if isinstance(value, (plan.Floor, plan.Level, plan.Linked, writer.Setup)):
                 return [[name, plain(each)] for name, each in sorted(vars(value).items())]
             return value
-        return needed and [needed[0].distance, needed[0].parameter, needed[0].makes, needed[0].workset, plain(needed[1:])]
+        return plain(needed)
 
     @expose
     def plan(self, choices=None):
