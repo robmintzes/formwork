@@ -73,8 +73,14 @@ def head_for(types, word, base, is_new=False):
     if len(fits) == 1:
         return fits[0][0], u""
     if not fits:
-        return None, u"This project has no level head with {} in its name, so the head stays as it is.".format(word)
+        return None, u""                # see no_head
     return None, u"{} level heads have {} in their name ({}), so the head stays as it is.".format(len(fits), word, u", ".join(sorted(each[1] for each in fits)))
+
+
+def no_head(types, words):
+    """A sentence about those words that no level type has in its name, or ""."""
+    missing = [word for at, word in enumerate(words) if word not in words[:at] and not any(fold(word) in fold(each[1]) for each in types)]
+    return u"This project has no level head with {} in its name, so the levels keep the heads that they have.".format(u" or ".join(missing)) if missing else u""
 
 
 # -- levels here and in a linked model ---------------------------------------------------------

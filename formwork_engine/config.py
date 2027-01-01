@@ -579,7 +579,7 @@ def _revit_standards(r: _Reader, value: Any) -> RevitStandards:
     for key in LEVEL_STANDARDS:
         is_name = key.endswith("_name")
         found = r.text(answers, key, p, max_length=80, required=False, pattern=LEVEL_NAME if is_name else REVIT_NAME,
-                       rule="a name with {floor} in it once, a word beside that, and none of \\ : { } [ ] | ; < > ? ` ~" if is_name else "a name without \\ : { } [ ] | ; < > ? ` ~")
+                       rule="a name with {floor} once and a word beside it, such as {floor} FFL, with no other { or }, and none of \\ : [ ] | ; < > ? ` ~" if is_name else "a name without \\ : { } [ ] | ; < > ? ` ~")
         if found is not None:
             levels[key] = found
     if levels["finish_name"].lower() == levels["slab_name"].lower():

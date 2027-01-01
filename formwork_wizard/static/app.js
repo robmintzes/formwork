@@ -1103,16 +1103,29 @@ const LEVEL_FIELDS = [
 ];
 const LEVEL_EXAMPLE = 'Level 2';
 
+function levelAnswer(key) {
+  const value = getIn(app.firm, ['revit_standards', 'levels', key]);
+  return typeof value === 'string' && value.trim() ? value.trim() : LEVEL_FIELDS.find((field) => field[0] === key)[2];
+}
+
+/* What both levels of a floor are called, or null while a name is wrong: then an example would be, too. */
+function levelNames() {
+  const names = ['finish_name', 'slab_name'].map(levelAnswer);
+  const fits = (name) => {
+    const rest = name.split('{floor}');
+    return rest.length === 2 && /[^\s\-_.,]/.test(rest.join('')) && !/[\\:{}[\]|;<>?`~]/.test(rest.join(''));
+  };
+  if (!names.every(fits) || names[0].toLowerCase() === names[1].toLowerCase()) return null;
+  return names.map((name) => name.replace('{floor}', LEVEL_EXAMPLE));
+}
+
 function renderStandards(root) {
   append(root, pageHead('Revit standards', 'How your firm names its levels, and where it keeps levels and grids. The tools for levels and grids follow this. Leave a field blank to take what is shown in gray. A project that does it differently can change it in Revit, for everybody who works in it.'));
-  const example = h('p', { class: 'help', role: 'status' });
-  const answer = (key, standard) => {
-    const value = getIn(app.firm, ['revit_standards', 'levels', key]);
-    return typeof value === 'string' && value.trim() ? value.trim() : standard;
-  };
+  const example = h('p', { class: 'help' });
   const showExample = () => {
-    const names = LEVEL_FIELDS.slice(0, 2).map(([key, , standard]) => answer(key, standard).replace('{floor}', LEVEL_EXAMPLE));
-    example.textContent = 'A floor in Revit: ' + names[0] + ', and below it ' + names[1] + '.';
+    const names = levelNames();
+    example.hidden = !names;
+    example.textContent = names ? 'A floor in Revit: ' + names[0] + ', and below it ' + names[1] + '.' : '';
   };
   root.append(h('h3', { text: 'Levels and grids' }));
   for (const [key, label, standard, help] of LEVEL_FIELDS) {
@@ -1151,6 +1164,11 @@ function renderPreview(root) {
     h('strong', { text: 'Approximation. ' }),
     'The browser preview approximates web surfaces only. Native WPF rendering must be checked with specimens/wpf/show-specimen.ps1 in the generated workspace.'));
 
+  const names = levelNames();
+  if (names) {
+    root.append(h('p', { class: 'help', text: 'Levels in Revit: ' + names[0] + ' over ' + names[1] + '. Heads with ' + levelAnswer('finish_head') + ' and ' + levelAnswer('slab_head') +
+      ' in their name. Global parameter ' + levelAnswer('distance_parameter') + '. Workset ' + levelAnswer('workset') + '.' }));
+  }
   const validateButton = h('button', { type: 'button', class: 'btn', text: 'Validate now', on: { click: () => { setStatus('Validating...', 'info'); runValidate().then(report => setStatus('Validation ' + report.outcome + '.', report.outcome === 'pass' ? 'ok' : 'error')).catch(showError); } } });
   root.append(h('p', null, validateButton));
   const body = h('div');

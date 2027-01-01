@@ -104,6 +104,11 @@ def newer_record(host, text='{"version": 99, "changed": 1, "levels": {}}'):
             entity.values["text"] = text
 
 
+def nobody_knows(host):
+    """This copy of the project hasn't heard yet who has what."""
+    host.doc.unseen = set(host.doc.held)
+
+
 def hold_record(host):
     host.doc.held[host.doc.stored[0].Id] = "jdoe"
 
@@ -121,7 +126,7 @@ def parameters(host):
 
 
 CONTROLS = {function.__name__: function for function in (rename, only, head, close_project, warn, central_is_gone, no_copy_monitor, posted_copy_monitor, pick_next, no_head, plan_view, wrong_parameter,
-                                                        newer_record, broken_record, hold_record, record, levels, parameters)}
+                                                        newer_record, broken_record, nobody_knows, hold_record, record, levels, parameters)}
 
 # ---------------------------------------------------------------- the page in Node, Python beside it
 HELPERS = r'''
@@ -510,7 +515,7 @@ assert.ok(locked(run()) && locked($("btn-pick")));
 assert.equal($("btn-pick").textContent, "Waiting for your click…");
 tap($("btn-pick")); assert.equal(sent("pick_height").length, 1);
 await serve("pick_height");
-assert.equal($("height").value, "12' - 6\""); assert.equal($("btn-pick").textContent, "Click in Revit"); assert.equal(focus(), "btn-pick");
+assert.equal($("height").value, "12' - 6\""); assert.equal($("btn-pick").textContent, "Pick the height in Revit"); assert.equal(focus(), "btn-pick");
 assert.equal(last("plan").kwargs.choices.height, "12' - 6\"");
 await serve(); assert.equal($("finish-height").textContent, "at 26' - 6\""); assert.ok(spoken.some(w => w.includes("12' - 6\"")));
 // Esc in Revit leaves the field, and says nothing.
@@ -520,6 +525,14 @@ assert.equal($("height").value, "12' - 6\""); assert.ok(!danger());
 await control("pick_next", "error");
 tap($("btn-pick")); await serve("pick_height");
 assert.equal(note(), "Nothing can be picked in this view. Open an elevation or a section."); assert.ok(danger());
+''', "pair", tool=LEVEL_PAIR)
+
+    def test_a_pair_that_is_right_is_heard(self):
+        self.run_page(r'''
+await open();
+type("floor", "Level 7"); type("height", "abc"); await wait(150); await serve(); await wait(500);
+type("height", "40'"); await wait(150); await serve(); await wait(500);
+assert.equal(spoken[spoken.length - 1], "Level 7 FFL at 54' - 0\", Level 7 TOS at 53' - 8\". Ready.");
 ''', "pair", tool=LEVEL_PAIR)
 
     def test_a_height_that_was_clicked_counts_until_somebody_types(self):
@@ -623,18 +636,20 @@ tap(run()); await serve("execute");
 assert.deepEqual(await control("parameters"), ["Finish Floor Offset"]);
 ''', "none")
 
-    def test_the_projects_other_parameters_can_be_chosen_and_the_first_is(self):
+    def test_the_projects_other_parameters_can_be_chosen_and_none_is(self):
         self.run_page(r'''
 await open();
 assert.ok(shown("distance-choices"));
 assert.deepEqual(radios().map(r => r.value), ["Raised Floor", "Topping", ""]);
-assert.deepEqual(chosen(), ["Raised Floor"]);
-assert.equal(focus(), "headline", "something is chosen, so the keyboard stays at the list, which can be long");
-assert.deepEqual(last("plan").kwargs.choices.distance, {parameter: "Raised Floor"});
+assert.deepEqual(chosen(), [], "nobody has said that one of them is it");
+assert.equal(focus(), "headline"); assert.ok(!shown("typed-box") && !shown("kept-note"));
+assert.deepEqual(last("plan").kwargs.choices.distance, {});
+assert.equal(note(), "Choose how far the slab is below the finish."); assert.ok(hint() && !danger()); assert.ok(locked(run()));
+tap(run()); assert.equal(focus(), "Raised Floor");
+tap(radio("Topping")); await serve();
+assert.deepEqual(last("plan").kwargs.choices.distance, {parameter: "Topping"}); assert.ok(!locked(run()));
 assert.equal($("kept-note").textContent, "This project will remember your choice.");
 assert.ok(shown("kept-note"));
-tap(radio("Topping")); await serve();
-assert.deepEqual(last("plan").kwargs.choices.distance, {parameter: "Topping"});
 assert.ok(!shown("typed-box"));
 tap(radio("")); await serve(); assert.ok(shown("typed-box") && shown("make-row") && !shown("kept-note"));
 ''', "others")
@@ -654,19 +669,19 @@ class NamesTests(NodeCase):
     def test_the_names_are_one_line_that_says_whose_they_are(self):
         self.run_page(r'''
 await open();
-assert.equal($("names-words").textContent, "Named as at BIMxBert: Level 2 FFL, Level 2 TOS.");
+assert.equal($("names-words").textContent, "Names are BIMxBert's standard.");
 assert.equal($("btn-names").textContent, "Change for this project");
 assert.ok(!shown("names-panel")); assert.equal($("btn-names").getAttribute("aria-expanded"), "false");
 ''')
         self.run_page(r'''
 await open();
-assert.equal($("names-words").textContent, "Named as in this project: Level 2 FIN, Level 2 SSL.");
+assert.equal($("names-words").textContent, "Names are this project's own.");
 ''', "own")
 
     def test_the_second_firm_has_its_own_names(self):
         self.run_page(r'''
 await open();
-assert.match($("names-words").textContent, /^Named as at Quillmoor/);
+assert.match($("names-words").textContent, /^Names are Quillmoor's standard/);
 assert.ok($("rows").children.length);
 ''', name="quillmoor")
 
@@ -709,12 +724,34 @@ assert.deepEqual(last("keep_names").kwargs, {values: {finish_name: "{floor} FIN"
 tap($("btn-save")); assert.equal(sent("keep_names").length, 1);
 await serve("keep_names");
 assert.ok(!shown("names-panel")); assert.equal(focus(), "btn-names");
-assert.equal($("names-words").textContent, "Named as in this project: Level 2 FIN, Level 2 TOS.");
+assert.equal($("names-words").textContent, "Names are this project's own.");
 assert.equal(spoken[spoken.length - 1], "Saved for this project.");
 await serve();
 assert.match(rows()[0], /New: Level 1 FIN/);
 assert.equal((await control("record")).finish_name, "{floor} FIN");
 ''')
+
+    def test_names_that_arent_saved_hold_the_button(self):
+        self.run_page(r'''
+await open();
+tap($("btn-names")); assert.ok(!locked(run()));
+assert.equal($("names-hint").textContent, "{floor} is where the name of the floor goes, and a head is a word in the name of a level type. A blank field keeps BIMxBert's, shown in gray.");
+type("name-finish_name", "{floor} FIN");
+const UNSAVED = "Save the names for this project first, or press Esc to drop them.";
+assert.ok(locked(run())); assert.equal(note(), UNSAVED); assert.ok(hint());
+tap(run()); nothingWaits("execute"); assert.equal(focus(), "btn-save"); assert.equal(spoken[spoken.length - 1], UNSAVED);
+press("Escape"); assert.ok(!shown("names-panel")); assert.ok(!locked(run()));
+tap($("btn-names")); assert.equal(field("finish_name").value, ""); type("name-finish_name", "{floor} FIN");
+tap($("btn-save")); await serve("keep_names"); await serve(); assert.ok(!locked(run()));
+assert.match(rows()[0], /New: Level 1 FIN/);
+''')
+
+    def test_a_typed_distance_stays_when_names_are_saved(self):
+        self.run_page(r'''
+await open(); tap(radio("")); type("typed", "4\""); await wait(150); await serve();
+tap($("btn-names")); type("name-finish_name", "{floor} FIN"); tap($("btn-save")); await serve("keep_names"); await serve();
+assert.deepEqual(last("plan").kwargs.choices.distance, {typed: "4\"", make: true}); assert.ok(shown("typed-box"));
+''', "others")
 
     def test_saving_without_a_change_writes_nothing(self):
         self.run_page(r'''
@@ -769,14 +806,14 @@ await open();
 tap($("btn-names")); tap($("btn-back"));
 assert.equal(last("keep_names").kwargs.values.finish_name, "{floor} FFL");
 await serve("keep_names"); await serve();
-assert.equal($("names-words").textContent, "Named as at BIMxBert: Level 2 FFL, Level 2 TOS.");
+assert.equal($("names-words").textContent, "Names are BIMxBert's standard.");
 assert.equal((await control("record")).slab_name, "{floor} TOS");
 ''', "own")
 
     def test_trouble_with_the_record_is_said_in_the_line(self):
         self.run_page(r'''
 await open();
-assert.equal($("names-words").textContent, "Named as at BIMxBert: Level 2 FFL, Level 2 TOS. This project has names of its own that a newer version of this toolbar has saved. The ones of BIMxBert are used.");
+assert.equal($("names-words").textContent, "Names are BIMxBert's standard. This project has names of its own that a newer version of this toolbar has saved. The ones of BIMxBert are used.");
 ''', setup=[("newer_record",)])
 
     def test_names_that_cant_be_read_can_be_saved_anew(self):
@@ -785,7 +822,7 @@ await open();
 assert.ok(/can't be read/.test($("names-words").textContent));
 tap($("btn-names")); assert.ok(shown("btn-back"));
 tap($("btn-save")); await serve("keep_names"); await serve();
-assert.equal($("names-words").textContent, "Named as at BIMxBert: Level 2 FFL, Level 2 TOS.");
+assert.equal($("names-words").textContent, "Names are BIMxBert's standard.");
 ''', setup=[("broken_record",)])
 
 
@@ -794,7 +831,7 @@ class RestTests(NodeCase):
     def test_what_to_pin_is_said_before(self):
         self.run_page(r'''
 await open();
-assert.ok(shown("loose")); assert.equal($("loose").textContent, "When Finish Floor Offset changes later, Revit decides which level of a floor moves. Pin those that have to stay.");
+assert.ok(shown("loose")); assert.equal($("loose").textContent, "Level 1 and Level 2 aren't pinned. Pin them in Revit, or they may move when Finish Floor Offset changes.");
 ''')
         self.run_page(r'''
 await open(); type("typed", "4\""); await wait(150); await serve(); assert.ok(shown("loose")); tap($("make")); await serve(); assert.ok(!shown("loose"));
@@ -804,7 +841,7 @@ await open(); type("typed", "4\""); await wait(150); await serve(); assert.ok(sh
         self.run_page(r'''
 await open();
 assert.ok(shown("heads"));
-assert.equal($("heads").textContent, "This project has no level head with AFF in its name, so the head stays as it is.");
+assert.equal($("heads").textContent, "This project has no level head with AFF in its name, so the levels keep the heads that they have.");
 assert.ok($("heads").classList.contains("ws-note"));
 ''', setup=[("no_head", "AFF")])
         self.run_page(r'''
@@ -879,12 +916,19 @@ await open();
 tap(run()); await serve("execute");
 assert.equal(sent("close_window").length, 0);
 assert.ok(shown("result")); assert.equal($("result-sentence").textContent, "1 level renamed, 3 made.");
-assert.ok(shown("result-failed")); assert.deepEqual($("failed").children.map(li => li.textContent), ["Level 2: jdoe is editing it."]);
+assert.ok(shown("result-failed")); assert.deepEqual($("failed").children.map(li => li.textContent), ["Level 2: jdoe is editing it. Run this on Level 2 again when that is done."]);
 assert.ok(!shown("result-notes")); assert.ok(!shown("what")); assert.ok(!shown("distance")); assert.ok(!shown("names")); assert.ok(!shown("views-row")); assert.ok(!shown("linked"));
 assert.ok(!shown("btn-run")); assert.ok(!shown("note")); assert.equal($("btn-cancel").textContent, "Close"); assert.equal(focus(), "btn-cancel");
 assert.ok(spoken[spoken.length - 1].startsWith("1 level renamed, 3 made. 1 floor was not done."));
 windowEvent("focus"); nothingWaits("plan");
 tap($("btn-cancel")); assert.equal(sent("close_window").length, 1);
+''', "held", setup=[("nobody_knows",)])
+
+    def test_a_level_that_somebody_has_is_left_out_before(self):
+        self.run_page(r'''
+await open();
+assert.equal(rows()[1], "Level 2 Left out | jdoe is editing Level 2. Ask them to synchronize first.");
+assert.equal(runLabel(), "Rename 1 level, add 3");
 ''', "held")
 
     def test_notes_are_shown_when_the_work_is_done(self):

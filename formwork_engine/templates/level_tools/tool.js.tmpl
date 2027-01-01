@@ -9,11 +9,11 @@
   var PLAN_MS = 150, SAY_MS = 500;                // after the last key; after the last change
   var KEYS = ["finish_name", "slab_name", "finish_head", "slab_head", "distance_parameter", "workset"];
   var SHARED_NAMES = ["finish_name", "slab_name", "finish_head", "slab_head", "workset"];
-  var SAMPLE = "Level 2";                         // the floor in the line that shows what the names look like
   var CHANGED = "Something has changed in Revit. Look at the list, then press again.";
   var STUCK = "This window didn't close. Use the X in its corner.";
   var DONE = "It is done. Close this window.";
   var NOTHING = "There is nothing to do for these levels.";
+  var UNSAVED = "Save the names for this project first, or press Esc to drop them.";
   var ALL_LEFT_OUT = "Nothing can be done for these levels. The list says why.";
   var BROKEN = "The page stopped working, so nothing is written. Close this window and run the tool again.";
   var BROKEN_RUNNING = "The page stopped working while Revit was working. Check the levels, then close this window and run the tool again.";
@@ -28,7 +28,7 @@
   };
 
   var S = {
-    data: null, parameter: "",                    // the global parameter that says the distance, or "" for a typed one
+    data: null, parameter: null,                  // the global parameter that says the distance, "" for a typed one, or null while none is chosen
     plan: null, planKey: "", seq: 0, waiting: false, timer: null, held: null,
     clicked: false,                               // whether the height is still the one that was clicked: that one counts exactly
     busy: "", done: null, failed: null, why: "", stuck: false, broken: "",
@@ -38,6 +38,11 @@
 
   function reasonOf(error) { return (error && error.message) || String(error); }
   function sentence(words) { return /[.!?…]$/.test(words) ? words : words + "."; }
+  // "A and B", "A, B, and C", or the first three and how many more.
+  function listed(names) {
+    var shown = names.length > 4 ? names.slice(0, 3).concat([(names.length - 3) + " more"]) : names;
+    return shown.length < 3 ? shown.join(" and ") : shown.slice(0, -1).join(", ") + ", and " + shown[shown.length - 1];
+  }
   function counted(number, noun) { return number + " " + noun + (number === 1 ? "" : "s"); }
   function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
   function text(node, words) { if (node.textContent !== words) node.textContent = words; }
@@ -111,7 +116,7 @@
   function canMake() { return !S.data.parameter && !S.data.no_parameter; }
   function choices() {
     var found = {
-      distance: S.parameter ? { parameter: S.parameter } : { typed: $("typed").value, make: canMake() && $("make").checked },
+      distance: S.parameter ? { parameter: S.parameter } : S.parameter === null ? {} : { typed: $("typed").value, make: canMake() && $("make").checked },
       views: $("views").checked
     };
     if (isPair()) {
@@ -155,7 +160,7 @@
     S.failed = null;
     if (held) {
       // A press that came while Revit was asked is carried out only if the answer is what was on the screen.
-      if (held.told === told(found) && found.ready && asked === key()) { run(); return; }
+      if (held.told === told(found) && found.ready && asked === key() && !unsaved()) { run(); return; }
       if (held.told !== told(found) && held.same) S.why = CHANGED;
     }
     paint();
@@ -271,7 +276,7 @@
     var wrong = wrongField();
     invalid($("floor"), wrong === "floor", "note");
     invalid($("height"), wrong === "height", "note");
-    text($("btn-pick"), S.busy === "pick_height" ? "Waiting for your click…" : "Click in Revit");
+    text($("btn-pick"), S.busy === "pick_height" ? "Waiting for your click…" : "Pick the height in Revit");
     lock($("btn-pick"), !!S.busy);
   }
 
@@ -312,13 +317,15 @@
       if (input.checked !== on) input.checked = on;
     });
     show($("kept-note"), !!S.parameter && S.parameter !== name);
-    show($("typed-box"), !S.parameter);
+    show($("typed-box"), S.parameter === "");
     show($("make-row"), canMake());
     text($("make-words"), "Make a global parameter " + name + " with it, so that all pairs follow it");
     show($("untied"), !(canMake() && $("make").checked));
     invalid($("typed"), !S.parameter && distanceWrong(), "note");
-    text($("loose"), "When " + (S.parameter || name) + " changes later, Revit decides which level of a floor moves. Pin those that have to stay.");
-    show($("loose"), !!(S.plan && S.plan.loose));
+    var loose = S.plan ? S.plan.loose : [];
+    text($("loose"), !loose.length ? "" : loose.length === 1 ? loose[0] + " isn't pinned. Pin it in Revit, or it may move when " + (S.parameter || name) + " changes." :
+      listed(loose) + " aren't pinned. Pin them in Revit, or they may move when " + (S.parameter || name) + " changes.");
+    show($("loose"), loose.length > 0);
     text($("no-parameter"), data.no_parameter);
     show($("no-parameter"), !!data.no_parameter);
   }
@@ -326,13 +333,18 @@
   function distanceWrong() { return !!(S.plan && S.plan.problem) && !!(S.parameter || $("typed").value.trim()); }
 
   /* ---------------------------------------------------------------- the names */
-  function sample(pattern) { return pattern.split("{floor}").join(SAMPLE); }
+  // What the project has of its own for a name, or "": the firm's stands behind the field.
+  function ofItsOwn(each) { return S.data.names.own.indexOf(each) >= 0 ? S.data.names.values[each] : ""; }
+  // Something is typed for this project and isn't saved.
+  function unsaved() {
+    return S.namesOpen && KEYS.some(function (each) { return $("name-" + each).value.trim() !== ofItsOwn(each); });
+  }
   function paintNames() {
     var data = S.data, names = data.names;
     var own = names.own.some(function (each) { return SHARED_NAMES.indexOf(each) >= 0; });
     show($("names"), true);
-    text($("names-words"), "Named as " + (own ? "in this project" : "at " + names.whose) + ": " +
-      sample(names.values.finish_name) + ", " + sample(names.values.slab_name) + "." + (names.trouble ? " " + names.trouble : ""));
+    text($("names-words"), (own ? "Names are this project's own." : "Names are " + names.whose + "'s standard.") + (names.trouble ? " " + names.trouble : ""));
+    text($("names-hint"), "{floor} is where the name of the floor goes, and a head is a word in the name of a level type. A blank field keeps " + names.whose + "'s, shown in gray.");
     show($("names-panel"), S.namesOpen);
     $("btn-names").setAttribute("aria-expanded", String(S.namesOpen));
     show($("field-workset"), data.workshared);
@@ -360,7 +372,7 @@
     KEYS.forEach(function (each) {
       var field = $("name-" + each);
       field.placeholder = names.firm[each];
-      field.value = names.own.indexOf(each) >= 0 ? names.values[each] : "";
+      field.value = ofItsOwn(each);
     });
     paint();
     $("name-finish_name").focus();
@@ -420,7 +432,7 @@
   function kept(data) {
     var before = S.data.names.values.distance_parameter;
     S.data = data;
-    if (data.names.values.distance_parameter !== before || !textOf(S.parameter)) defaultDistance();
+    if (data.names.values.distance_parameter !== before || (S.parameter && !textOf(S.parameter))) defaultDistance();
     buildChoices();
     S.namesOpen = false;
     paint();
@@ -484,6 +496,7 @@
     if (S.failed) return { words: (COULD_NOT[S.failed.method] || "Revit couldn't show this. ") + sentence(S.failed.reason) + " Press Try again.", style: "problem" };
     if (S.why) return { words: S.why, style: S.why === CHANGED ? "hint" : "problem" };
     if (!S.data || !S.plan) return { words: "" };
+    if (unsaved()) return { words: UNSAVED, style: "hint" };
     if (!S.plan.ready) return reason();
     var steps = $("views").checked && S.plan.views ? " Two steps in Undo: the levels, then the plan views." : " One step in Undo.";
     return { words: WHAT_IT_DOES[S.data.mode] + steps };
@@ -491,7 +504,7 @@
   function locked() {
     if (S.broken || S.done || S.busy) return true;
     if (S.failed) return false;                   // pressing asks again
-    return !S.plan || !S.plan.ready;
+    return !S.plan || !S.plan.ready || unsaved();
   }
   function paintFoot() {
     var note = $("note"), found = footNote(), run = $("btn-run");
@@ -529,8 +542,8 @@
     var pair = S.plan.pair, note = footNote();
     var now = {
       head: $("headline").textContent,
-      names: pair && pair.names[0] ? pair.names.join(", ") + "." : "",
-      label: S.data.mode !== "pair" && S.plan.ready ? sentence(verbs()) : "",
+      names: pair && pair.names[0] ? pair.names.map(function (name, at) { return name + (pair.heights[at] ? " at " + pair.heights[at] : ""); }).join(", ") + "." : "",
+      label: !S.plan.ready ? "" : S.data.mode === "pair" ? "Ready." : sentence(verbs()),
       note: note.style ? note.words : "",
       extra: [S.data.no_parameter].concat(S.plan.heads).filter(Boolean).join(" ")
     };
@@ -548,17 +561,18 @@
 
   /* ---------------------------------------------------------------- the project */
   function defaultDistance() {
-    S.parameter = S.data.parameter || (S.data.parameters[0] ? S.data.parameters[0].name : "");
+    // One that isn't the firm's is somebody's to choose: nobody knows here what it says.
+    S.parameter = S.data.parameter || (S.data.parameters.length ? null : "");
   }
   // Where the keyboard starts: at what is to be done first. With something chosen for the distance, that is the list.
   function home() {
     if (isPair()) $("floor").focus({ preventScroll: true });
-    else if (S.parameter) $("headline").focus({ preventScroll: true });
+    else if (S.parameter !== "") $("headline").focus({ preventScroll: true });
     else $("typed").focus();
   }
   function focusDistance() {
-    var radio = Array.prototype.filter.call($("distance-options").querySelectorAll("input"), function (input) { return input.checked; })[0];
-    (S.parameter && radio ? radio : $("typed")).focus();
+    var radios = $("distance-options").querySelectorAll("input"), radio = Array.prototype.filter.call(radios, function (input) { return input.checked; })[0];
+    (S.parameter === null ? radios[0] : S.parameter && radio ? radio : $("typed")).focus();
   }
   function read() {
     if (S.broken || S.busy) return;
@@ -721,6 +735,12 @@
     S.stuck = false;
     if (S.failed) { retry(); return; }
     if (!S.data) return;
+    if (unsaved()) {
+      paint();
+      $("btn-save").focus();
+      ui.announce(UNSAVED);
+      return;
+    }
     if (S.timer || S.waiting || S.planKey !== key()) {
       S.held = { told: S.plan ? told(S.plan) : "", same: S.planKey === key() };
       S.why = "";
@@ -781,6 +801,7 @@
         S.saveFailed = false;
         S.namesWhy = "";
         paint();
+        sayLater();
       });
       on("name-" + each, "keydown", enterInField);
     });
