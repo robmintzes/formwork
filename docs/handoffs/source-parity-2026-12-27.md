@@ -94,6 +94,9 @@ Rob, 2026-12-30, on the 15 buttons that were left:
 10. **Curve Boolean** can delete the curves that were selected. Both reviews of its code found ways to lose some, and all are fixed, with a test for each. No other model has seen the fixes of the second round. The geometry was tried
    on 13,500 made-up drawings: turned, in another order and drawn the other way around, each gives the same regions, but for one that is refused at one angle. The original refuses about a fifth of such drawings, and most round corners at an odd angle:
    design-technology #896. In Revit, begin with a copy, lines, and "Delete the curves I selected".
+11. **Custom Spot Elevation** adds a label to the family of the spot symbol when the user asks for one that isn't there. It only can when the family is made like Rockwell's: each label a text that a Yes/No parameter of the type shows. With any other
+   symbol, it offers the labels that are there. In Revit, look first at Rockwell's symbol with a label that is new, at the time that reading the symbol takes, and at the number in the window against the one on the drawing. No other model has seen the fixes
+   of the second round, of the code or of the page.
 
 ## Incremental Edit Log
 
@@ -169,3 +172,5 @@ Rob, 2026-12-30, on the 15 buttons that were left:
 - 2026-12-30: 3D by Selection. The Python side, the stand-in Revit and the fixes by Opus; the page by Claude Sonnet 5.6. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by Claude Fable 5.2.
 - 2026-12-30: Curve Boolean. The geometry from the source, repaired and with other tests; the Revit side, the stand-in Revit and the fixes by Opus; the page by Claude Sonnet 5.6. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon;
   interface by Claude Fable 5.2 (both rounds). Astra and Neon found that five merged tools ask Revit 2022 for something that it doesn't have: PR #40.
+- 2026-12-30: Custom Spot Elevation. The Python side, the stand-in Revit and the fixes by Opus; the page by Claude Sonnet 5.6, and its changes after the reviews by a second Sonnet. Code reviewed by GPT-6.3 Astra (both rounds) and Gemini 4 Neon; interface by
+  Claude Fable 5.2 (both rounds).
