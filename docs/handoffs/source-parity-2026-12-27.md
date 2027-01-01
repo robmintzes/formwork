@@ -180,3 +180,5 @@ Rob, 2026-12-30, on the 15 buttons that were left:
   Claude Fable 5.2 (both rounds).
 - 2026-12-31: Revit standards (the wizard's step, `firm.json`, the project's own record) and the three level tools. The design by Opus, approved by Rob; the Python side, the stand-in Revit and the fixes by Opus; the page by Claude Sonnet 5.6. Code
   reviewed by GPT-6.3 Astra (both rounds, 12 and 8 findings) and Gemini 4 Neon (11); interface by Claude Fable 5.2 (both rounds). Both code reviewers said no to the first version. No other model has seen the fixes of the second code round.
+- 2026-12-31: Show Own Grids & Levels Only. The Python side, the stand-in Revit and the fixes by Opus; the page by a second Claude Sonnet 5.6. Code reviewed by GPT-6.3 Astra (both rounds, 8 and 5 findings) and Gemini 4 Neon (11); interface by
+  Claude Fable 5.2 (both rounds). Both code reviewers said no to the first version. No other model has seen the fixes of the second code round.

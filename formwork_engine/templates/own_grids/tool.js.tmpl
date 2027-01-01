@@ -141,7 +141,8 @@
   function vanishWords() {
     var names = S.plan ? S.plan.vanish : [];
     if (!names.length) return "";
-    return "This workset is hidden in " + some(names) + ". What moves to it can't be seen there anymore.";
+    return "This workset is hidden in " + some(names) + ", so our grids and levels would vanish there. Show it in " + (names.length === 1 ? "that view" : "those views") +
+      " first (Visibility/Graphics, Worksets), or choose another workset.";
   }
   // The views and view templates that have the filter already and aren't chosen here.
   function thereWords() {
@@ -156,11 +157,13 @@
     var asked = S.asked, moves = amounts(S.plan.moves, " and "), parts = [];
     if (asked.make) parts.push("makes the workset " + tidy(asked.workset));
     if (moves) parts.push("moves " + moves + " to " + (asked.make ? "it" : "the workset " + tidy(asked.workset)));
-    var number = asked.templates.length, views = S.plan.templates.reduce(function (sum, each) { return asked.templates.indexOf(each.id) >= 0 && each.controls ? sum + each.views : sum; }, 0);
-    var hides = "hides linked models' " + word() + " in " + (views ? one(views, "view") + " (" + templatesWords(number) + ")" : templatesWords(number));
+    var number = asked.templates.length, working = S.plan.templates.filter(function (each) { return asked.templates.indexOf(each.id) >= 0 && each.controls; });
+    var views = working.reduce(function (sum, each) { return sum + each.views; }, 0), count = templatesWords(working.length);
+    var hides = working.length ? "hides linked models' " + word() + " in " + (views ? one(views, "view") + " (" + count + ")" : count) :
+      "sets the filter in " + templatesWords(number) + ", but no view changes: " + (number === 1 ? "it doesn't" : "they don't") + " control filters";
     var words = !parts.length ? hides : parts.join(", ") + (parts.length > 1 ? ", and " : " and ") + hides;
-    var left = amounts(S.plan.left, " and ");
-    return words.charAt(0).toUpperCase() + words.slice(1) + "." + (left ? " Also hides " + left + " of ours." : "") + stillWords();
+    var left = working.length ? amounts(S.plan.left, " and ") : "", gone = S.plan.vanish.length;
+    return words.charAt(0).toUpperCase() + words.slice(1) + "." + (left ? " Also hides " + left + " of ours." : "") + (gone ? " Ours vanish from " + one(gone, "view") + "." : "") + (working.length ? stillWords() : "");
   }
 
   /* ---------------------------------------------------------------- what is on screen */
@@ -236,7 +239,7 @@
       make("span", "og-template__name", each.name, words);
       var kind = KINDS[each.kind] || "";
       make("span", "og-template__kind", [kind, each.views ? one(each.views, "view") : "no views"].filter(Boolean).join(", "), words);
-      var note = !each.controls ? LEFT : each.also ? "Its view filter " + each.also + " hides ours, too" : each.has ? HAS : "";
+      var note = !each.controls ? LEFT : each.held ? each.held + " may be editing it. Then it isn't set" : each.also ? "Its view filter " + each.also + " hides ours, too" : each.has ? HAS : "";
       if (note) make("span", "og-template__note", note, words);
       row.setAttribute("data-find", (each.name + " " + kind).toLowerCase());
       box.addEventListener("change", function () {

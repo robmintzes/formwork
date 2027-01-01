@@ -13,8 +13,8 @@ import os
 from pyrevit import DB, forms, revit
 from {{ package }} import standards
 from {{ package }}.bridge import expose
-from {{ package }}.changes import Refused
-from {{ package }}.compat import eid_int
+from {{ package }}.changes import Refused, edited_by_another
+from {{ package }}.compat import eid, eid_int
 from {{ package }}.host import WebToolWindow, WebView2HostError
 from {{ package }}.log import log
 from {{ package }}.words import counted
@@ -101,6 +101,10 @@ class OwnGridsWindow(WebToolWindow):
         known = set(each["id"] for each in reader.templates(self.doc, None, []))
         return writer.Work(kinds, name if makes else there[_low(name)], makes, moves, called, [key for key in choices.get("templates") or [] if key in known]), u""
 
+    def _holder(self, key):
+        """Who else is editing a view template, as far as this copy of the project knows, or "". That can be over, so nothing is decided by it."""
+        return writer.owner_of(self.doc, key) if not self.doc.IsDetached and edited_by_another(self.doc, self.doc.GetElement(eid(key))) else u""
+
     def _workset(self, work):
         """Revit's own workset, or None when it is still to be made."""
         return next((each for each in reader.worksets(self.doc).values() if each.Name == work.workset), None)
@@ -133,7 +137,7 @@ class OwnGridsWindow(WebToolWindow):
         filter      {"name", "there": whether there is one of that name already, "also": [names of the views and view templates that have that one and aren't chosen here: it is changed for them, too], "drops": what it was for
                     and won't be anymore, ["grids", "levels"]}
         templates   [{"id", "name", "kind", "views": how many have it, "has": whether it does this already, "controls": whether it says which filters its views have. In one that doesn't, the filter changes nothing in the
-                    views. "also": another view filter in it that hides ours, or ""}]
+                    views. "also": another view filter in it that hides ours, or "", "held": who else may be editing it, or "": then it isn't set}]
         moves       {"grids", "levels"} how many of this project's would go to the workset
         ours        {"grids", "levels"} how many of this project's would still be shown
         left        {"grids", "levels"} how many of this project's are on another workset and stay there, so that they would be hidden, too
@@ -164,7 +168,7 @@ class OwnGridsWindow(WebToolWindow):
             if there is not None and not reader.says(there, work.kinds, number):
                 found["filter"].update(also=[each for key, each in reader.users_of(self.doc, there) if key not in work.templates], drops=[kind for kind in reader.kinds_of(there) or [] if kind not in work.kinds])
             found["problem"] = self._in_the_way(work, there, ours, others)
-        found["templates"] = reader.templates(self.doc, there, list(ours.values()))
+        found["templates"] = [dict(each, held=u"" if each["has"] else self._holder(each["id"])) for each in reader.templates(self.doc, there, list(ours.values()))]
         if not found["problem"] and not work.templates:
             found["problem"] = u"Choose at least one view template." if found["templates"] else u"This project has no view templates to set. Make one in Revit, then run the tool again."
         found["ready"] = not found["problem"]

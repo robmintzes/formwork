@@ -456,10 +456,25 @@ assert.equal(line(), "Hides linked models' levels in 2 views (3 view templates).
         self.run_page(r'''
 await open(); await control("hide_workset");
 tap($("move")); await serve();
-const WARN = "This workset is hidden in North, East, South, and 2 more. What moves to it can't be seen there anymore.";
+const WARN = "This workset is hidden in North, East, South, and 2 more, so our grids and levels would vanish there. Show it in those views first (Visibility/Graphics, Worksets), or choose another workset.";
 assert.equal($("vanish-words").textContent, WARN); assert.ok(shown("vanish")); assert.equal(said(WARN), 1);
+await checkAll(); assert.match(line(), / Ours vanish from 5 views\./);
 tap($("move")); await serve(); assert.ok(!shown("vanish"));
 ''')
+
+    def test_a_template_that_changes_nothing_isnt_promised_anything(self):
+        self.run_page(r'''
+await open();
+tap(box("Working")); await serve();
+assert.equal(line(), "Sets the filter in 1 view template, but no view changes: it doesn't control filters.");
+tap(box("Finish Plan")); await serve();
+assert.equal(line(), "Hides linked models' grids and levels in 2 views (1 view template). Also hides 1 grid of ours. ARCH's 7 grids and 3 levels still show.");
+''')
+
+    def test_who_has_a_view_template_is_said_before(self):
+        self.run_page(r'''
+await open(); assert.equal(note("Elevation"), "jdoe may be editing it. Then it isn't set"); assert.equal(note("Finish Plan"), "");
+''', query="held")
 
     def test_none_of_ours_would_show(self):
         self.run_page(r'''

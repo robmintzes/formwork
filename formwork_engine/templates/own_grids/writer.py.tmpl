@@ -25,6 +25,11 @@ class Work(object):
         self.kinds, self.workset, self.makes, self.moves, self.remembers, self.filter, self.templates = kinds, workset, makes, moves, False, filter, templates
 
 
+def owner_of(doc, key):
+    """Who has an element."""
+    return refused(lambda: DB.WorksharingUtils.GetWorksharingTooltipInfo(doc, eid(key)).Owner)[0] or u"Somebody else"
+
+
 def borrow(doc, ids):
     """{id: why it can't be changed now}. All of them are borrowed at once and before anything is changed: Revit would take a whole transaction back for one that somebody else has. Raises Refused when the central model
     doesn't answer."""
@@ -38,8 +43,7 @@ def borrow(doc, ids):
     found = {}
     for key in ids:
         if key not in got:
-            owner = refused(lambda: DB.WorksharingUtils.GetWorksharingTooltipInfo(doc, eid(key)).Owner)[0]
-            found[key] = u"{} is editing it.".format(owner or u"Somebody else")
+            found[key] = u"{} is editing it.".format(owner_of(doc, key))
         elif DB.WorksharingUtils.GetModelUpdatesStatus(doc, eid(key)) in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral):
             found[key] = u"Somebody has changed it in the central model. Reload Latest first."
     return found
@@ -131,7 +135,8 @@ def write(doc, name, work, warnings):
             workset = DB.Workset.Create(doc, work.workset)
             number, views_without = workset.Id.IntegerValue, reader.not_shown_in(doc, elements, workset.Id)
             if views_without:                       # for one that is there, the window has said it
-                raise Refused(u"A new workset isn't shown in {}, and our grids and levels would vanish there. So nothing was changed.".format(_some(views_without)))
+                raise Refused(u"A new workset isn't shown in {}, and our grids and levels would vanish there. So nothing was changed. Make the workset in Revit first, show it in these views, and choose it here.".format(
+                    _some(views_without)))
         _move(doc, elements, number, others)
         made["filter"] = found.Id if is_right else _set_filter(doc, work, number)
 

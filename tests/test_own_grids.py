@@ -147,6 +147,13 @@ class PlanTests(GridsCase):
         self.doc.templates["Elevation"].knows = False
         self.assertFalse(self.plan()["templates"][1]["controls"], "one of a kind that has no such parameter")
 
+    def test_a_view_template_that_somebody_has(self) -> None:
+        """It is said before, and only the central model knows whether it is still so."""
+        self.doc.held = {self.doc.templates["Elevation"].Id: "jdoe"}
+        self.assertEqual([each["held"] for each in self.plan()["templates"]], ["", "jdoe", "", ""])
+        self.doc.IsDetached = True
+        self.assertEqual([each["held"] for each in self.plan()["templates"]], [""] * 4)
+
     def test_a_project_without_view_templates(self) -> None:
         for each in self.doc.templates.values():
             del self.doc.elements[each.Id]
@@ -290,7 +297,8 @@ class RunTests(GridsCase):
         self.assertIn("done", self.window.execute(self.choices()) if self.window.plan(self.choices()) else {})
         view.without = {3}
         self.window = self.script.OwnGridsWindow(self.doc)
-        self.assertEqual(self.refused(workset=OWN, make=True, move=True), "A new workset isn't shown in West, and our grids and levels would vanish there. So nothing was changed.")
+        self.assertEqual(self.refused(workset=OWN, make=True, move=True),
+                         "A new workset isn't shown in West, and our grids and levels would vanish there. So nothing was changed. Make the workset in Revit first, show it in these views, and choose it here.")
         self.window.plan(self.choices(move=True))
         view.without = {2}
         self.assertIn("plan", self.window.execute(self.choices(move=True)), "it is said before")
@@ -370,6 +378,7 @@ class RunTests(GridsCase):
         self.run_it()
         self.window = self.script.OwnGridsWindow(self.doc)
         self.doc.held = {self.doc.templates["Finish Plan"].Id: "bob"}
+        self.assertEqual(self.window.plan(self.choices())["templates"][2]["held"], "", "it doesn't matter who has it")
         done = self.run_it("Finish Plan", "Ceiling Plan", workset="Shell", levels=False, filter=FILTER)
         self.assertEqual((done["sentence"], done["failed"], self.hides()), ("2 view templates set.", [], self.hides("Ceiling Plan")))
 
