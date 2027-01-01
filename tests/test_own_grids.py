@@ -114,6 +114,7 @@ class RunTests(GridsCase):
         self.assertEqual(self.hides(), ["9", "MEP: 1", "MEP: A", "MEP: L1"], "but for a model with a workset of the same name")
         self.assertEqual((self.hides("Elevation"), self.hides("Ceiling Plan")), (self.hides(), []))
         self.assertEqual((done, self.doc.steps), ({"sentence": "2 view templates set.", "notes": [], "failed": []}, ["Show BIMxBert Grids & Levels Only"]))
+        self.assertEqual(self.doc.stored, [], "the project has nothing to remember")
 
     def test_a_workset_of_our_own_hides_all_others(self) -> None:
         done = self.run_it(workset=OWN, make=True, move=True)
