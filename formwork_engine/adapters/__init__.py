@@ -27,6 +27,7 @@ Adapter = Callable[[Profile], RenderResult]
 def _registry() -> dict[str, Adapter]:
     from formwork_engine.adapters import (
         common,
+        align_boxes,
         array_along_path,
         auto_tag,
         bim_help,
@@ -78,6 +79,8 @@ def _registry() -> dict[str, Adapter]:
         "grid-bubbles": grid_bubbles.render,
         "crop-adjust": crop_adjust.render,
         "copy-scope-boxes": copy_scope_boxes.render,
+        "align-scope-box": align_boxes.render_scope_box,
+        "align-section-box": align_boxes.render_section_box,
         "3d-by-workset": views_3d.render_workset,
         "3d-by-scope-box": views_3d.render_scope_box,
         "material-legend": material_legend.render,

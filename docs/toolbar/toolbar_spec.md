@@ -228,3 +228,11 @@ utility, Low risk, sandbox) in the generated firm's **Support** panel. It requir
 generated bundle is `extensions/<extension>.extension/<tab>.tab/Support.panel/Reload.pushbutton`.
 It opens no transaction. It is adapted from pyRevit and is under GPL-3.0-only
 ([ADR 0011](../decisions/0011-tools-under-gpl.md)).
+
+## Generated tool registration: Align Scope Box and Align Section Box
+
+The opt-in `align-scope-box` and `align-section-box` surfaces register `align-scope-box` (Medium risk) and `align-section-box` (Low risk;
+both PushButtons, views, sandbox) in the generated firm's **Views** panel. They require `web-host`, `ui-kit` and `pyrevit-sample`. Their source templates
+are `formwork_engine/templates/align_boxes/`; the generated bundles are `AlignScopeBox.pushbutton` and `AlignSectionBox.pushbutton` in
+`extensions/<extension>.extension/<tab>.tab/Views.panel`. They turn a box in plan until it is in line with what the user clicks, in a
+single undoable step; live Revit verification is required before production use.

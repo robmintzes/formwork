@@ -1734,6 +1734,116 @@
           "note": "Drawn anew."
         }
       ]
+    },
+    {
+      "id": "R31",
+      "title": "Align Scope Box and Align Section Box",
+      "commit": "59d4294a00abc9bcef94b193bee0c85322c6af7f",
+      "folders": [
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignScopeBox.pushbutton",
+        "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignSectionBox.pushbutton",
+        "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_align"
+      ],
+      "files": [
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignScopeBox.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/align_boxes/scope-doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignScopeBox.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/align_boxes.py",
+            "formwork_engine/templates/align_boxes/scope-spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignScopeBox.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/align_boxes.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignScopeBox.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/align_boxes.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignScopeBox.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/align_boxes/scope.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignSectionBox.pushbutton/LICENSE.material-symbols.txt",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: it belongs to the icon of the source."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignSectionBox.pushbutton/NOTICE.material-symbols.txt",
+          "targets": [
+            "docs/product/RELEASE_RECORD.md"
+          ],
+          "note": "Not taken: it belongs to the icon of the source."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignSectionBox.pushbutton/README.md",
+          "targets": [
+            "formwork_engine/templates/align_boxes/section-doc.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignSectionBox.pushbutton/bundle.yaml",
+          "targets": [
+            "formwork_engine/adapters/align_boxes.py",
+            "formwork_engine/templates/align_boxes/section-spec.md.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignSectionBox.pushbutton/icon.dark.png",
+          "targets": [
+            "formwork_engine/adapters/align_boxes.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignSectionBox.pushbutton/icon.png",
+          "targets": [
+            "formwork_engine/adapters/align_boxes.py"
+          ],
+          "note": "Drawn anew."
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/RG Tools_TEST.tab/QA-QC.panel/align.stack/AlignSectionBox.pushbutton/script.py",
+          "targets": [
+            "formwork_engine/templates/align_boxes/section.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_align/__init__.py",
+          "targets": [
+            "formwork_engine/templates/align_boxes/reference.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_align/core.py",
+          "targets": [
+            "formwork_engine/templates/align_boxes/angles.py.tmpl"
+          ]
+        },
+        {
+          "source": "RG Tools_TEST/RG Tools_TEST.extension/lib/rg_align/revit.py",
+          "targets": [
+            "formwork_engine/templates/align_boxes/reference.py.tmpl"
+          ]
+        }
+      ]
     }
   ]
 }

@@ -14,6 +14,7 @@ from {{ package }}.compat import eid_int
 from {{ package }}.host import WebToolWindow, WebView2HostError
 from {{ package }}.bridge import expose
 from {{ package }}.log import log
+from {{ package }}.projects import key_of
 from {{ package }}.words import natural
 import {{ ns }}_doctor_owners as owners
 import {{ ns }}_doctor_reader as reader
@@ -211,7 +212,7 @@ class TagDoctorWindow(WebToolWindow):
 
     def _key(self):
         try:
-            return reader.key_of(self.doc)
+            return key_of(self.doc)
         except Exception as error:
             log(u"Tag Doctor: nobody can tell where the project is: {}", error)
             return ""

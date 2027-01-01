@@ -140,7 +140,7 @@ def _package_module(profile: Profile, name: str) -> str:
         return render_file("web_host/__init__.py.tmpl", {"package": values["package"]})
     if name == "bridge.py":
         return render_file("web_host/bridge.py.tmpl", {"ns": values["ns"]})
-    if name in ("session.py", "compat.py", "preview_frame.py", "changes.py", "line_elements.py", "words.py"):
+    if name in ("session.py", "compat.py", "preview_frame.py", "changes.py", "line_elements.py", "words.py", "projects.py"):
         return render_file("web_host/" + name + ".tmpl", {})
     if name == "remembered.py":
         return render_file("web_host/remembered.py.tmpl", {"ns": values["ns"]})
@@ -160,7 +160,7 @@ def _package_module(profile: Profile, name: str) -> str:
 
 
 PACKAGE_PYTHON = ("__init__.py", "bridge.py", "session.py", "log.py", "compat.py", "preview_frame.py", "changes.py", "line_elements.py",
-                  "words.py", "remembered.py", "webview2_support.py", "host.py")
+                  "words.py", "projects.py", "remembered.py", "webview2_support.py", "host.py")
 
 
 def _shell_xaml(profile: Profile) -> str:

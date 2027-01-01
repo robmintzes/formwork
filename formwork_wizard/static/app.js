@@ -1007,6 +1007,8 @@ const SURFACES = [
   ['grid-bubbles', 'Grid Bubbles', 'Shows or hides grid bubbles across many views and lines up the grid heads. Requires the web tool host and the tool UI kit.'],
   ['crop-adjust', 'Bulk Crop Adjust', 'Expands, shrinks or resizes the crops of many views at once. Requires the web tool host and the tool UI kit.'],
   ['copy-scope-boxes', 'Copy Scope Boxes', 'Copies scope boxes from linked models into the project. Requires the web tool host and the tool UI kit.'],
+  ['align-scope-box', 'Align Scope Box', 'Turns a scope box in plan until it is in line with a wall, a grid, a line, an edge or a face, also in a linked model. Requires the web tool host and the tool UI kit.'],
+  ['align-section-box', 'Align Section Box', 'Turns the section box of a 3D view in the same way. Requires the web tool host and the tool UI kit.'],
   ['3d-by-workset', '3D by Workset', 'Makes a 3D view for each workset you check. After EF-Tools, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
   ['3d-by-scope-box', '3D by Scope Box', 'Makes a 3D view for each scope box you check, with a section box in the same place. It is one tool with 3D by Workset, so it is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
   ['material-legend', 'Material Legend', 'Draws a finish legend with a swatch for each material, and keeps it up to date. Requires the web tool host and the tool UI kit.'],

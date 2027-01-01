@@ -1,0 +1,15 @@
+# -*- coding: utf-8 -*-
+"""What a project is known by, for a tool that remembers something of it (generated, managed file)."""
+from __future__ import absolute_import, print_function
+
+from pyrevit import DB
+
+
+def key_of(doc):
+    """Its central model, or its file. "" for one that was never saved."""
+    if doc.IsModelInCloud:
+        cloud = doc.GetCloudModelPath()
+        return u"cloud:{}/{}".format(cloud.GetProjectGUID(), cloud.GetModelGUID())
+    central = doc.GetWorksharingCentralModelPath() if doc.IsWorkshared else None
+    has_one = central is not None and not central.Empty             # a detached copy has none, and neither has a project whose worksets are new
+    return ((DB.ModelPathUtils.ConvertModelPathToUserVisiblePath(central) if has_one else "") or doc.PathName or "").lower()
