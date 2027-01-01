@@ -1,1 +1,604 @@
+"use strict";
+/* Own Grids & Levels: the window (generated, managed file).
+   Python knows the worksets, the view templates and the linked models, and does the work. The page keeps what is chosen, asks what
+   pressing the button would do at each change, and shows only the newest answer. */
+(function () {
+  var bridge = window.{{ ns }}, ui = window.{{ ns }}ui;
+  var $ = function (id) { return document.getElementById(id); };
 
+  var TYPING_MS = 150, SAY_MS = 500, RUNNING_MS = 400;
+  var NEW = "new", PREFIX = "w:";
+  var KINDS = {
+    FloorPlan: "Floor plan", CeilingPlan: "Ceiling plan", Elevation: "Elevation", Section: "Section", ThreeD: "3D view",
+    Detail: "Detail", DraftingView: "Drafting view", AreaPlan: "Area plan", EngineeringPlan: "Structural plan", Legend: "Legend"
+  };
+  var HAS = "Hides them already", LEFT = "Leaves filters to its views, so nothing would change";
+  // The one problem that still lets Python work out what would be shown.
+  var NO_TEMPLATES = "Choose at least one view template.";
+  var MOVED = "Something has changed in Revit. Look again, then press again.";
+  var WAIT = "Still looking at the project. Press again in a moment.";
+  var STUCK = "This window didn't close. Use the X in its corner.";
+  var BROKEN = "The page stopped working, so nothing can be done from here. Close this window and run the tool again.";
+  var BROKEN_RUNNING = "The page stopped working while Revit was working. Check the view templates, then close this window and run the tool again.";
+
+  var S = {
+    data: null, plan: null, asked: null, name: "", make: false, move: false, checked: {}, drawn: "", said: {},
+    seq: 0, stale: true, timer: null, sayTimer: null, runTimer: null, busy: "", broken: "", failed: "", news: "", done: false, spoken: ""
+  };
+
+  function reasonOf(error) { return (error && error.message) || String(error); }
+  function sentence(words) { return /[.!?…]$/.test(words) ? words : words + "."; }
+  function tidy(words) { return String(words || "").replace(/\s+/g, " ").trim(); }
+  function same(one, other) { return tidy(one).toLowerCase() === tidy(other).toLowerCase(); }
+  function text(node, words) { if (node.textContent !== words) node.textContent = words; }
+  function show(node, on) { if (node.hidden === on) node.hidden = !on; }
+  function lock(element, on) { if (on) element.setAttribute("aria-disabled", "true"); else element.removeAttribute("aria-disabled"); }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function make(tag, className, words, parent) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (words) node.textContent = words;
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+  // The same words twice in a row are heard twice: the kit sets them as they are, and the same text again says nothing.
+  function say(words) {
+    if (!words) return;
+    S.spoken = words === S.spoken ? words + " " : words;
+    ui.announce(S.spoken);
+  }
+
+  /* ---------------------------------------------------------------- errors */
+  function report(message, stack) {
+    if (!bridge || !bridge.hosted) { console.error("client_error:", message, stack); return; }
+    bridge.call("client_error", { message: String(message), stack: String(stack || "") }).catch(function () {});
+  }
+  // Nothing on the page can be trusted now, so only Cancel is left.
+  function stop(message) {
+    if (S.broken || S.done) return;                   // what is done stays done, and Close still works
+    S.broken = S.busy === "run" && message === BROKEN ? BROKEN_RUNNING : message;
+    clearTimeout(S.timer);
+    clearTimeout(S.sayTimer);
+    clearTimeout(S.runTimer);
+    $("main-body").inert = true;
+    text($("news"), "");
+    show($("news"), false);
+    text($("line"), S.broken);
+    $("line").classList.add("problem");
+    lock($("btn-run"), true);
+    lock($("btn-close"), false);
+    say(S.broken);
+    $("btn-close").focus();
+  }
+  function breakDown(error) {
+    report(reasonOf(error), error && error.stack);
+    stop(BROKEN);
+  }
+  window.addEventListener("error", function (event) {
+    report(event.message, event.error && event.error.stack);
+    stop(BROKEN);
+  });
+  window.addEventListener("unhandledrejection", function (event) { breakDown(event.reason); });
+
+  // A call that Python didn't answer as hoped. It says why, and can be tried again.
+  function failed(method, error) {
+    report(method + " failed: " + reasonOf(error), error.stack);
+    S.failed = method;
+    S.news = sentence(reasonOf(error));
+    paint();
+    say(S.news);
+  }
+
+  /* ---------------------------------------------------------------- what is chosen */
+  function kinds() { return ["grids", "levels"].filter(function (kind) { return $(kind).checked; }); }
+  function found(name) { return S.data.worksets.filter(function (each) { return same(each.name, name); })[0] || null; }
+  function chosen() { return S.make ? null : found(S.name); }
+  // How many of this project's grids and levels are on another workset than the one chosen. A new one has none yet.
+  function others(kind) {
+    var at = chosen();
+    return S.data.worksets.reduce(function (sum, each) { return each === at ? sum : sum + each[kind]; }, 0);
+  }
+  function movable() { return (S.make || !!chosen()) && kinds().some(function (kind) { return others(kind) > 0; }); }
+  function checkedIds() {
+    return (S.plan ? S.plan.templates : []).filter(function (each) { return S.checked[each.id]; }).map(function (each) { return each.id; });
+  }
+  function choices() {
+    return {
+      grids: $("grids").checked, levels: $("levels").checked, workset: S.make ? $("new-name").value : S.name, make: S.make,
+      move: S.move && movable(), filter: $("filter").value, templates: checkedIds()
+    };
+  }
+
+  /* ---------------------------------------------------------------- words */
+  function one(number, word) { return number + " " + word + (number === 1 ? "" : "s"); }
+  // "3 grids, 1 level" of those kinds of which there are any.
+  function amounts(numbers, join) {
+    return [["grids", "grid"], ["levels", "level"]].filter(function (each) { return numbers[each[0]] > 0; })
+      .map(function (each) { return one(numbers[each[0]], each[1]); }).join(join);
+  }
+  function listed(names) {
+    if (names.length < 3) return names.join(" and ");
+    return names.slice(0, -1).join(", ") + ", and " + names[names.length - 1];
+  }
+  function word() { return kinds().join(" and "); }
+  function templatesWords(number) { return one(number, "view template"); }
+
+  // The linked models that keep their own grids and levels in sight, because they have a workset of the same name.
+  function clashWords() {
+    var links = S.plan ? S.plan.same.filter(function (each) { return each.grids + each.levels > 0; }) : [];
+    if (!links.length) return "";
+    var sum = links.reduce(function (all, each) { return { grids: all.grids + each.grids, levels: all.levels + each.levels }; }, { grids: 0, levels: 0 });
+    var many = links.length > 1;
+    return listed(links.map(function (each) { return each.link; })) + (many ? " have" : " has") + " a workset of this name, too, so " +
+      (many ? "their " : "its ") + amounts(sum, " and ") + " would still show. Revit goes by the name.";
+  }
+  // Whether the last answer was worked out for choices that Python could work with.
+  function workable() { return !!S.plan && (!S.plan.problem || (S.plan.problem === NO_TEMPLATES && !S.asked.templates.length)); }
+  function noneWords() {
+    var list = kinds();
+    if (!workable() || !list.length || list.some(function (kind) { return S.plan.ours[kind] > 0; })) return "";
+    var words = "None of our " + list.join(" or ") + " would show.";
+    return movable() && !S.move ? words + " Move them to this workset, or choose another one." : words;
+  }
+  function thereWords() {
+    var filter = S.plan && S.plan.filter;
+    if (!filter || !filter.there || !filter.users) return "";
+    return "There is a view filter of this name already. It is changed in the " +
+      (filter.users === 1 ? "1 view or view template that has it." : filter.users + " views and view templates that have it.");
+  }
+  // What pressing the button does, in a sentence.
+  function doesWords() {
+    var asked = S.asked, moves = amounts(S.plan.moves, " and "), parts = [];
+    if (asked.make) parts.push("makes the workset " + tidy(asked.workset));
+    if (moves) parts.push("moves " + moves + " to " + (asked.make ? "it" : "the workset " + tidy(asked.workset)));
+    var hides = "hides other " + word() + " in " + templatesWords(asked.templates.length);
+    var words = !parts.length ? hides : parts.join(", ") + (parts.length > 1 ? ", and " : " and ") + hides;
+    return words.charAt(0).toUpperCase() + words.slice(1) + ".";
+  }
+
+  /* ---------------------------------------------------------------- what is on screen */
+  function paintMenu() {
+    var menu = $("workset"), options = [["", "Choose a workset"]];
+    S.data.worksets.forEach(function (each) {
+      options.push([PREFIX + each.name, each.name + ": " + (amounts(each, ", ") || "no grids or levels")]);
+    });
+    options.push([NEW, "New workset…"]);
+    var key = JSON.stringify(options);
+    if (menu.getAttribute("data-key") !== key) {
+      menu.setAttribute("data-key", key);
+      clear(menu);
+      options.forEach(function (each, index) {
+        var option = make("option", "", each[1], menu);
+        option.value = each[0];
+        if (!index) option.disabled = true;
+      });
+    }
+    var at = chosen(), value = S.make ? NEW : at ? PREFIX + at.name : "";
+    if (menu.value !== value) menu.value = value;
+  }
+  function paintWorkset() {
+    paintMenu();
+    show($("choose-hint"), !S.make && !chosen());
+    show($("new-row"), S.make);
+    var words = clashWords();
+    text($("clash-words"), words);
+    show($("clash"), !!words);
+    show($("btn-own"), !same(S.make ? $("new-name").value : S.name, S.data.own));
+    var move = movable(), numbers = { grids: 0, levels: 0 };
+    kinds().forEach(function (kind) { numbers[kind] = others(kind); });
+    show($("move-row"), move);
+    $("move").checked = S.move && move;
+    text($("move-words"), "Move all " + word() + " of this project to it");
+    var total = numbers.grids + numbers.levels;
+    text($("move-note"), move ? amounts(numbers, ", ") + (total === 1 ? " is on another workset." : " are on other worksets.") : "");
+    var none = noneWords();
+    text($("none-words"), none);
+    show($("none-shown"), !!none);
+    var unloaded = S.data.unloaded;
+    text($("unloaded"), !unloaded ? "" : unloaded === 1 ? "1 linked model isn't loaded, so nobody can look into it." :
+      unloaded + " linked models aren't loaded, so nobody can look into them.");
+    show($("unloaded"), !!unloaded);
+  }
+
+  function rows() { return Array.prototype.slice.call($("templates").children); }
+  function boxOf(row) { return row.querySelector("input"); }
+  function buildTemplates(list) {
+    var key = JSON.stringify(list), held = document.activeElement, heldId = held && $("templates").contains(held) ? held.value : null;
+    if (key === S.drawn) return;
+    S.drawn = key;
+    var at = $("templates").scrollTop;
+    clear($("templates"));
+    list.forEach(function (each) {
+      var row = make("li", "", "", $("templates")), label = make("label", "ws-check og-template", "", row), box = make("input", "", "", label);
+      box.type = "checkbox";
+      box.value = String(each.id);
+      var mark = make("span", "ws-check__box", "", label);
+      mark.setAttribute("aria-hidden", "true");
+      var space = document.querySelector(".ws-search__icon").namespaceURI;        // the page's own icon: no address in a script
+      var svg = document.createElementNS(space, "svg"), tick = document.createElementNS(space, "polyline");
+      svg.setAttribute("viewBox", "0 0 20 20");
+      tick.setAttribute("points", "4,10 8,14 16,5");
+      svg.appendChild(tick);
+      mark.appendChild(svg);
+      var words = make("span", "og-template__words", "", label);
+      make("span", "og-template__name", each.name, words);
+      var kind = KINDS[each.kind] || "";
+      if (kind) make("span", "og-template__kind", kind, words);
+      var note = !each.controls ? LEFT : each.has ? HAS : "";
+      if (note) make("span", "og-template__note", note, words);
+      row.setAttribute("data-find", (each.name + " " + kind).toLowerCase());
+      box.addEventListener("change", function () {
+        S.checked[each.id] = box.checked;
+        changed(0);
+      });
+    });
+    $("templates").scrollTop = at;
+    if (heldId !== null) {
+      var back = rows().map(boxOf).filter(function (box) { return box.value === heldId; })[0];
+      if (back) back.focus(); else $("search").focus();
+    }
+  }
+  function terms() { return tidy($("search").value).toLowerCase().split(" ").filter(Boolean); }
+  function visible(each) {
+    var find = (each.name + " " + (KINDS[each.kind] || "")).toLowerCase();
+    return terms().every(function (term) { return find.indexOf(term) >= 0; });
+  }
+  // Those that Check all would check: what the search shows, but for the ones where it would change nothing.
+  function fitting() { return S.plan.templates.filter(function (each) { return each.controls && visible(each); }); }
+  function allOn() {
+    var list = fitting();
+    return list.length > 0 && list.every(function (each) { return S.checked[each.id]; });
+  }
+  function paintTemplates() {
+    var list = S.plan.templates, shown = 0, unseen = 0;
+    buildTemplates(list);
+    show($("no-templates"), !list.length);
+    show($("template-tools"), list.length > 0);
+    rows().forEach(function (row, index) {
+      var each = list[index], on = visible(each), box = boxOf(row);
+      show(row, on);
+      box.checked = !!S.checked[each.id];
+      if (on) shown += 1;
+      else if (S.checked[each.id]) unseen += 1;
+    });
+    show($("no-found"), list.length > 0 && !shown);
+    text($("btn-all"), allOn() ? "Uncheck all" : "Check all");
+    lock($("btn-all"), !fitting().length);
+    text($("count"), checkedIds().length + " checked" + (unseen ? ", " + unseen + " not shown" : ""));
+  }
+
+  function paintFoot() {
+    var run = $("btn-run"), plan = S.plan, line = $("line"), count = checkedIds().length;
+    var words = S.busy === "run" ? "Revit is setting the view templates." :
+      !S.data ? (S.failed ? "The project is not read." : "Reading the project…") :
+      !plan ? (S.failed ? "Revit didn't answer." : "Looking at the project…") :
+      plan.problem ? plan.problem : S.stale || S.failed ? "" : doesWords();
+    if (words || !S.stale) text(line, words);                  // the last sentence stays while Revit looks again
+    show(line, !!line.textContent);
+    text($("news"), S.news);
+    show($("news"), !!S.news);
+    text($("run-label"), S.busy === "run" ? "Setting them…" : S.failed ? "Try again" :
+      count ? "Set " + templatesWords(count) : "Set view templates");
+    // While Revit only looks again, the button stays as it was; a press is answered with words.
+    lock(run, S.failed ? false : S.busy === "run" || !plan || !plan.ready);
+    run.setAttribute("aria-describedby", S.news ? "news line" : "line");
+    lock($("btn-close"), S.busy === "run");
+  }
+  function paint() {
+    if (S.broken || S.done) return;
+    var there = $("filter-there");
+    if (S.data) paintWorkset();
+    if (S.plan) {
+      paintTemplates();
+      var words = thereWords();
+      text(there, words);
+      show(there, !!words);
+      // The usual name, which is what is asked for when the field is empty and Python could work it out.
+      if (!tidy($("filter").value) && workable()) $("filter").setAttribute("placeholder", S.plan.filter.name);
+    }
+    paintFoot();
+  }
+
+  /* What a screen reader hears of an answer: only what is different from what it heard last. */
+  function tell(first) {
+    var now = { clash: clashWords(), none: noneWords(), there: thereWords(), problem: S.plan.problem };
+    var parts = first ? ["Ready."] : [];
+    if (first && !S.make && !chosen()) parts.push("Choose the workset that has our grids and levels.");
+    ["clash", "none", "there", "problem"].forEach(function (key) {
+      if (now[key] && now[key] !== S.said[key] && !(first && key === "problem")) parts.push(sentence(now[key]));
+    });
+    S.said = now;
+    say(parts.join(" "));
+  }
+
+  /* ---------------------------------------------------------------- the project */
+  function ask() {
+    clearTimeout(S.timer);
+    S.timer = null;
+    if (S.broken || S.done || !S.data) return;
+    var asked = choices(), number = ++S.seq;
+    bridge.call("plan", { choices: asked }).then(function (plan) {
+      if (S.broken || S.done || number !== S.seq || S.timer) return;        // an answer for what is no longer there
+      var first = !S.plan;
+      S.plan = plan;
+      S.asked = asked;
+      S.stale = false;
+      paint();
+      tell(first);
+    }, function (error) {
+      if (S.broken || S.done || number !== S.seq) return;
+      failed("plan", error);
+    }).catch(breakDown);
+  }
+  // Something was chosen: what was said of the last press no longer holds.
+  function changed(delay) {
+    if (S.broken || S.done || S.busy || !S.data) return;
+    S.news = S.failed = "";
+    S.stale = true;
+    S.seq += 1;                                       // an answer that is on its way is late now
+    clearTimeout(S.timer);
+    S.timer = null;
+    if (delay) {
+      S.timer = setTimeout(ask, delay);
+      paint();
+    } else {
+      paint();
+      ask();
+    }
+  }
+  function take(data) {
+    S.data = data;
+    if (!S.make && !found(S.name)) S.name = "";
+  }
+  function load() {
+    S.busy = "load";
+    S.failed = S.news = "";
+    paint();
+    bridge.call("init_data").then(function (data) {
+      if (S.broken) return;
+      S.busy = "";
+      S.data = data;
+      S.name = data.workset;
+      $("new-name").value = data.own;
+      $("main-body").inert = false;
+      paint();
+      $("grids").focus({ preventScroll: true });
+      ask();
+    }, function (error) {
+      if (S.broken) return;
+      S.busy = "";
+      failed("init_data", error);
+      $("btn-run").focus();
+    }).catch(breakDown);
+  }
+
+  /* ---------------------------------------------------------------- the workset */
+  function choose(value) {
+    S.make = value === NEW;
+    S.name = S.make ? "" : value.slice(PREFIX.length);
+    S.move = false;
+    if (S.make) {
+      // A name that is taken can't be made.
+      $("new-name").value = found(S.data.own) ? "" : S.data.own;
+      S.move = true;
+    }
+    changed(0);
+    if (S.make) {
+      $("new-name").focus();
+      $("new-name").select();
+    }
+  }
+  function useOwn() {
+    var there = found(S.data.own);
+    S.make = !there;
+    S.name = there ? there.name : "";
+    if (!there) $("new-name").value = S.data.own;
+    S.move = true;
+    changed(0);
+    // The button goes with the warning, so the keyboard goes on to what it chose.
+    if (S.make) {
+      $("new-name").focus();
+      $("new-name").select();
+    } else $("workset").focus();
+    say("A workset of our own is chosen." + (movable() ? " Our " + word() + " will move to it." : ""));
+  }
+
+  /* ---------------------------------------------------------------- the templates */
+  function checkAll() {
+    if (!S.plan || !fitting().length) return;
+    if (allOn()) S.plan.templates.filter(visible).forEach(function (each) { delete S.checked[each.id]; });
+    else fitting().forEach(function (each) { S.checked[each.id] = true; });
+    changed(0);
+    say(checkedIds().length + " checked.");
+  }
+  function searched() {
+    paint();
+    clearTimeout(S.sayTimer);
+    S.sayTimer = setTimeout(function () {
+      if (!S.plan) return;
+      var number = S.plan.templates.filter(visible).length;
+      say(!number ? "No view template matches." : templatesWords(number) + " shown.");
+    }, SAY_MS);
+  }
+
+  /* ---------------------------------------------------------------- doing it */
+  function finish() {
+    clearTimeout(S.runTimer);
+    S.busy = "";
+    $("main-body").inert = false;
+    ui.setState("ready");
+  }
+  function result(done) {
+    finish();
+    S.done = true;
+    ui.setState("done");
+    text($("result-title"), done.sentence);
+    done.failed.forEach(function (each) { make("li", "", each.name + ": " + each.why, $("failed")); });
+    done.notes.forEach(function (each) { make("li", "", each, $("notes")); });
+    show($("failed-part"), done.failed.length > 0);
+    show($("notes-part"), done.notes.length > 0);
+    show($("form"), false);
+    show($("result"), true);
+    show($("line"), false);
+    show($("news"), false);
+    show($("btn-run"), false);
+    text($("btn-close"), "Close");
+    lock($("btn-close"), false);
+    $("btn-close").classList.remove("btn--secondary");
+    $("btn-close").classList.add("btn--primary");
+    $("result-title").focus();
+    say([done.sentence].concat(done.failed.map(function (each) { return each.name + ": " + each.why; }), done.notes).join(" "));
+  }
+  // Python has a newer plan than the page showed: the project is read again, and what is there is shown.
+  function lookAgain(plan) {
+    finish();
+    S.plan = plan;
+    S.news = MOVED;
+    S.stale = true;
+    var number = ++S.seq;
+    paint();
+    $("btn-run").focus();
+    say(MOVED);
+    bridge.call("init_data").then(function (data) {
+      if (S.broken || S.done || number !== S.seq) return;
+      take(data);
+      paint();
+      ask();
+    }, function (error) {
+      if (S.broken || S.done || number !== S.seq) return;
+      failed("init_data", error);
+    }).catch(breakDown);
+  }
+  function execute(asked) {
+    S.busy = "run";
+    S.failed = S.news = "";
+    $("main-body").inert = true;
+    ui.setState("submitting");
+    paint();
+    S.runTimer = setTimeout(function () { say("Setting the view templates."); }, RUNNING_MS);
+    bridge.call("execute", { choices: asked }).then(function (answer) {
+      if (S.broken) return;
+      if (answer && answer.done) {
+        if (!answer.done.notes.length && !answer.done.failed.length) {
+          clearTimeout(S.runTimer);
+          S.done = true;
+          bridge.close().catch(function (error) {
+            report("close failed: " + reasonOf(error), error.stack);
+            S.done = false;
+            result(answer.done);
+            say(STUCK);
+          });
+          return;
+        }
+        result(answer.done);
+      } else if (answer && answer.plan) lookAgain(answer.plan);
+      else if (answer && typeof answer.why === "string") {
+        finish();
+        S.news = sentence(answer.why);
+        paint();
+        $("btn-run").focus();
+        say(S.news);
+      } else throw new Error("Revit did not say what happened.");
+    }, function (error) {
+      if (S.broken) return;
+      finish();
+      failed("execute", error);
+      $("btn-run").focus();
+    }).catch(breakDown);
+  }
+  function press(event) {
+    if (S.broken || S.busy || S.done || (event && event.detail > 1)) return;
+    if (S.failed) {
+      var method = S.failed;
+      S.failed = S.news = "";
+      if (method === "execute") execute(S.asked);
+      else if (method === "plan") changed(0);
+      else if (S.data) lookAgain(S.plan);
+      else load();
+      return;
+    }
+    if (!S.plan) return;
+    if (S.stale) {
+      say(WAIT);
+      return;
+    }
+    if (!S.plan.ready) {
+      say(S.plan.problem);
+      return;
+    }
+    execute(S.asked);
+  }
+
+  /* ---------------------------------------------------------------- closing and keys */
+  function close() {
+    // While Revit works, the window stays. A page that broke always closes.
+    if (!S.broken && S.busy === "run") return;
+    bridge.close().catch(function (error) {
+      report("close failed: " + reasonOf(error), error.stack);
+      if (S.broken) return;
+      if (S.done) {
+        text($("line"), STUCK);
+        show($("line"), true);
+      } else {
+        S.news = STUCK;
+        paintFoot();
+      }
+      say(STUCK);
+    });
+  }
+  // What is open closes first: here, the words in the search field. Then the window.
+  function escape(event) {
+    if (event.defaultPrevented || S.broken) return;
+    event.preventDefault();
+    if (event.repeat || S.busy === "run") return;
+    if (!S.done && $("search").value) {
+      $("search").value = "";
+      searched();
+      return;
+    }
+    close();
+  }
+
+  ["grids", "levels", "move"].forEach(function (id) {
+    $(id).addEventListener("change", function () {
+      if (id === "move") S.move = $("move").checked;
+      changed(0);
+    });
+  });
+  $("workset").addEventListener("change", function () { choose($("workset").value); });
+  ["new-name", "filter"].forEach(function (id) {
+    $(id).addEventListener("input", function () { changed(TYPING_MS); });
+  });
+  ["new-name", "filter", "search"].forEach(function (id) {
+    // Enter in a field never presses the button.
+    $(id).addEventListener("keydown", function (event) {
+      if (event.key === "Enter" && !event.isComposing) event.preventDefault();
+    });
+  });
+  $("search").addEventListener("input", searched);
+  $("btn-own").addEventListener("click", useOwn);
+  $("btn-all").addEventListener("click", checkAll);
+  $("more").addEventListener("click", function () {
+    var open = $("more").getAttribute("aria-expanded") !== "true";
+    $("more").setAttribute("aria-expanded", String(open));
+    show($("more-panel"), open);
+  });
+  $("btn-run").addEventListener("click", press);
+  $("btn-close").addEventListener("click", close);
+  // A key that is held down presses once.
+  window.addEventListener("keydown", function (event) {
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+  }, true);
+  bridge.onCloseRequest(close);
+  // In Revit, Escape reaches the page as this event and not as a key.
+  window.addEventListener("{{ ns }}:escape", escape);
+  window.addEventListener("keydown", function (event) { if (event.key === "Escape") escape(event); });
+
+  $("main-body").inert = true;
+  if (!bridge.hosted) {
+    stop("This window needs Revit. Run the tool from its button.");
+    return;
+  }
+  say("Reading the project.");       // also makes the announcer before the first result
+  load();
+}());
