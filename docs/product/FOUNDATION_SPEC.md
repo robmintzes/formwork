@@ -99,6 +99,7 @@ none has had its live Revit check.
 | `level-pair` | Levels | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `add-finish-levels` | Levels | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `add-slab-levels` | Levels | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
+| `own-grids-levels` | Levels | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `3d-by-selection` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | MIT |
 | `3d-by-workset` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |
 | `3d-by-scope-box` | Views | `pyrevit-sample`, `web-host`, `ui-kit` | GPL-3.0-only |

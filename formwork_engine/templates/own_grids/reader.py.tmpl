@@ -1,0 +1,97 @@
+# -*- coding: utf-8 -*-
+"""Own Grids & Levels: which grids and levels are on which workset, here and in the linked models, and what view templates do with filters. Nothing here writes."""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+from {{ package }}.compat import eid_int
+from {{ package }}.log import log
+
+__author__ = {{ author_literal }}
+
+GRIDS, LEVELS = "grids", "levels"
+CATEGORIES = {GRIDS: DB.BuiltInCategory.OST_Grids, LEVELS: DB.BuiltInCategory.OST_Levels}
+FILTERS = DB.BuiltInParameter.VIS_GRAPHICS_FILTERS
+
+
+def datums(doc, kind):
+    """The grids or the levels of a project, also grids of several segments."""
+    return list(DB.FilteredElementCollector(doc).OfCategory(CATEGORIES[kind]).WhereElementIsNotElementType())
+
+
+def worksets(doc):
+    """{the id of a workset that users make, as a number: the workset}. Revit's own, for views and families, can't be chosen."""
+    return dict((workset.Id.IntegerValue, workset) for workset in DB.FilteredWorksetCollector(doc).OfKind(DB.WorksetKind.UserWorkset))
+
+
+def counts(doc):
+    """{the id of a workset: {"grids": how many it has, "levels": the same}}"""
+    found = {}
+    for kind in (GRIDS, LEVELS):
+        for each in datums(doc, kind):
+            there = found.setdefault(each.WorksetId.IntegerValue, {GRIDS: 0, LEVELS: 0})
+            there[kind] += 1
+    return found
+
+
+def here(doc):
+    """[{"id", "name", "grids", "levels": how many it has, "held": who else is editing it, or ""}] of the worksets, by name."""
+    numbers = counts(doc)
+    return sorted([dict(numbers.get(key, {GRIDS: 0, LEVELS: 0}), id=key, name=workset.Name, held=u"" if workset.IsEditable else (workset.Owner or u"").strip()) for key, workset in worksets(doc).items()],
+                  key=lambda each: each["name"].lower())
+
+
+def in_links(doc):
+    """[{"link": the name of a linked model, "worksets": {name in small letters: {"grids", "levels"}}, "grids", "levels": how many it has in all}] of the linked models that are loaded, each once. A model that isn't
+    workshared has no worksets."""
+    found, seen = [], set()
+    for link in DB.FilteredElementCollector(doc).OfClass(DB.RevitLinkInstance):
+        source = link.GetLinkDocument()
+        if source is None or eid_int(link.GetTypeId()) in seen:
+            continue
+        seen.add(eid_int(link.GetTypeId()))
+        numbers = counts(source) if source.IsWorkshared else {}
+        total = dict((kind, len(datums(source, kind))) for kind in (GRIDS, LEVELS))
+        found.append(dict(total, link=source.Title, worksets=dict((workset.Name.strip().lower(), numbers.get(key, {GRIDS: 0, LEVELS: 0})) for key, workset in worksets(source).items()) if source.IsWorkshared else {}))
+    return sorted(found, key=lambda each: each["link"].lower())
+
+
+def unloaded(doc):
+    """How many linked models aren't loaded: nobody can look into them."""
+    there = set(eid_int(link.GetTypeId()) for link in DB.FilteredElementCollector(doc).OfClass(DB.RevitLinkInstance) if link.GetLinkDocument() is None)
+    return len(there)
+
+
+# -- filters and view templates --------------------------------------------------------------------------------
+
+def filter_named(doc, name):
+    """The view filter with that name, or None. Revit takes names that only differ in capitals for the same."""
+    return next((each for each in DB.FilteredElementCollector(doc).OfClass(DB.ParameterFilterElement) if each.Name.strip().lower() == name.strip().lower()), None)
+
+
+def _views(doc):
+    return [view for view in DB.FilteredElementCollector(doc).OfClass(DB.View) if _takes_filters(view)]
+
+
+def _takes_filters(view):
+    try:
+        return view.AreGraphicsOverridesAllowed()
+    except Exception as error:
+        log(u"Own Grids & Levels: {} doesn't say whether it takes filters: {}", view.Name, error)
+        return False
+
+
+def users_of(doc, found):
+    """How many views and view templates have a filter."""
+    return len([view for view in _views(doc) if view.IsFilterApplied(found.Id)])
+
+
+def templates(doc, found):
+    """[{"id", "name", "kind": such as "FloorPlan", "has": whether it hides with the filter ``found`` already, "controls": whether it says which filters its views have}] of the view templates that can have filters, by
+    name. ``found`` can be None."""
+    made = []
+    for view in _views(doc):
+        if view.IsTemplate:
+            left = set(eid_int(key) for key in view.GetNonControlledTemplateParameterIds())
+            made.append({"id": eid_int(view.Id), "name": view.Name, "kind": "{}".format(view.ViewType), "has": found is not None and view.IsFilterApplied(found.Id) and not view.GetFilterVisibility(found.Id),
+                         "controls": eid_int(DB.ElementId(FILTERS)) not in left})
+    return sorted(made, key=lambda each: each["name"].lower())

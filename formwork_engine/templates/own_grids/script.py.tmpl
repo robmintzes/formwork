@@ -1,0 +1,189 @@
+# -*- coding: utf-8 -*-
+"""Show only our own grids and levels: view templates hide those of the consultants.
+
+Generated, managed file. Ours are those on one workset. A view filter hides all others, here and in linked models, in the view templates that the user chooses.
+After Show RG Grids & Levels Only by Rockwell Group Design Technology.
+
+Revit goes by the NAME of the workset in a linked model, too. So when a consultant's model has a workset of the same name, its grids count as ours. "Shared Levels and Grids" is the name that Revit itself gives, and
+most models have it: then a workset with a name of our own is the way out.
+"""
+from __future__ import absolute_import, print_function
+import os
+
+from pyrevit import forms, revit
+from {{ package }} import standards
+from {{ package }}.bridge import expose
+from {{ package }}.changes import Refused
+from {{ package }}.host import WebToolWindow, WebView2HostError
+from {{ package }}.log import log
+from {{ package }}.words import counted
+import {{ ns }}_owngrids_reader as reader
+import {{ ns }}_owngrids_writer as writer
+from {{ ns }}_owngrids_reader import GRIDS, LEVELS
+
+__author__ = {{ author_literal }}
+__title__ = {{ title_literal }}
+TITLE = {{ title_literal }}
+HERE = os.path.dirname(os.path.abspath(__file__))
+WHAT = {(True, True): u"Grids & Levels", (True, False): u"Grids", (False, True): u"Levels"}
+
+
+def own_workset():
+    """What a workset of our own is called."""
+    return u"{} Levels and Grids".format(standards.WHOSE)
+
+
+def filter_name(grids, levels):
+    return u"{} - Hide Other {}".format(standards.WHOSE, WHAT[grids, levels])
+
+
+class OwnGridsWindow(WebToolWindow):
+    html_file = os.path.join(HERE, "tool.html")
+    title = TITLE
+    guard_close = True      # Escape closes what is open first
+
+    def __init__(self, doc):
+        self.doc, self.is_done, self.told = doc, False, None
+        self.links = reader.in_links(doc)                           # looked at once: large models take a moment
+        WebToolWindow.__init__(self)
+        self.Width, self.Height = 680, 760
+        self.MinWidth, self.MinHeight = 390, 520
+
+    def _at_home(self):
+        if not self.doc.IsValidObject:
+            raise ValueError("The project this window was opened from is closed. Close this window, too.")
+        if self.is_done:
+            raise ValueError("The view templates are done already.")
+
+    def _same(self, name):
+        """[{"link", "grids", "levels"}] of the linked models that have a workset of that name."""
+        return [dict(each["worksets"][name.strip().lower()], link=each["link"]) for each in self.links if name.strip().lower() in each["worksets"]]
+
+    @expose
+    def init_data(self):
+        """What the page starts with:
+        whose       the firm's short name
+        worksets    [{"id", "name", "grids", "levels", "held", "same": [{"link", "grids", "levels"}] of the linked models that have one of that name, too}], by name
+        workset     the name of the one to begin with, or "" when the one from the standards isn't there
+        standard    what the standards call it, and "own": what a workset of our own is called
+        links       [{"link", "grids", "levels"}] of the linked models that are loaded, and "unloaded": how many aren't"""
+        self._at_home()
+        there = reader.here(self.doc)
+        name = standards.read(self.doc)["workset"]
+        own = next((each["name"] for each in there if each["name"].strip().lower() == own_workset().lower()), u"")
+        return {"whose": standards.WHOSE, "worksets": [dict(each, same=self._same(each["name"])) for each in there], "workset": own or next((each["name"] for each in there if each["name"] == name), u""),
+                "standard": name, "own": own_workset(), "links": [dict((key, each[key]) for key in ("link", GRIDS, LEVELS)) for each in self.links], "unloaded": reader.unloaded(self.doc)}
+
+    def _work(self, choices):
+        """(writer.Work, what is in the way, or "")"""
+        grids, levels = choices.get("grids") is True, choices.get("levels") is True
+        if not grids and not levels:
+            return None, u"Choose grids, levels or both."
+        kinds = [GRIDS] * grids + [LEVELS] * levels
+        makes, name = choices.get("make") is True, (choices.get("workset") or u"").strip()
+        there = dict((each["name"].strip().lower(), each) for each in reader.here(self.doc))
+        if not name:
+            return None, u"Name the new workset." if makes else u"Choose the workset that has our grids and levels."
+        if makes and name.lower() in there:
+            return None, u"There is a workset {} already. Choose it instead.".format(there[name.lower()]["name"])
+        if makes and standards.problem("workset", name):
+            return None, standards.problem("workset", name)
+        if not makes and name.lower() not in there:
+            return None, u"The workset {} isn't there anymore.".format(name)
+        called = (choices.get("filter") or u"").strip() or filter_name(grids, levels)
+        if standards.problem("workset", called):
+            return None, u"The name of the view filter can't be used. {}".format(standards.problem("workset", called))
+        templates = [key for key in choices.get("templates") or [] if isinstance(key, int)]
+        work = writer.Work(kinds, name if makes else there[name.lower()]["name"], makes, choices.get("move") is True, called, templates)
+        return work, u"" if templates else u"Choose at least one view template."
+
+    @expose
+    def plan(self, choices=None):
+        """What pressing the button would do. ``choices``: {"grids", "levels": whether, "workset": the name of ours, "make": whether it is still to be made, "move": whether all grids and levels of this project go there, "filter": the name of the
+        view filter, or "" for the usual one, "templates": [ids]}. Answers:
+        problem     what is in the way, in a sentence, or ""
+        ready       whether the button can be pressed
+        filter      {"name", "there": whether there is one of that name already, "users": how many views and view templates have that one: it is changed for all of them}
+        templates   [{"id", "name", "kind", "has": whether it does this already, "controls": whether it says which filters its views have. In one that doesn't, the filter changes nothing in the views}]
+        moves       {"grids", "levels"} how many of this project's would go to the workset
+        ours        {"grids", "levels"} how many of this project's would still be shown
+        same        [{"link", "grids", "levels"}] of the linked models whose grids and levels would still be shown, because they have a workset of that name, too"""
+        self._at_home()
+        work, problem = self._work(choices or {})
+        name = work.filter if work is not None else filter_name(True, True)
+        there = reader.filter_named(self.doc, name)
+        found = {"problem": problem, "ready": not problem, "filter": {"name": name, "there": there is not None, "users": reader.users_of(self.doc, there) if there is not None else 0},
+                 "templates": reader.templates(self.doc, there), "moves": {GRIDS: 0, LEVELS: 0}, "ours": {GRIDS: 0, LEVELS: 0}, "same": []}
+        if work is not None:
+            number = next((each["id"] for each in reader.here(self.doc) if each["name"] == work.workset), None)
+            for kind in work.kinds:
+                all_of_them, others = len(reader.datums(self.doc, kind)), len(writer.to_move(self.doc, [kind], number))
+                found["moves"][kind] = others if work.moves else 0
+                found["ours"][kind] = all_of_them if work.moves else all_of_them - others
+            found["same"] = [dict((key, each[key] if key == "link" or key in work.kinds else 0) for key in each) for each in self._same(work.workset)]
+        self.told = self._told(found, choices)
+        return found
+
+    @staticmethod
+    def _told(found, choices):
+        return choices, dict((key, found[key]) for key in ("filter", "templates", "moves", "ours", "same", "problem"))
+
+    @expose
+    def execute(self, choices=None):
+        """Do what the last ``plan`` has said: {"done": {"sentence", "notes": [sentences], "failed": [{"name", "why"}]}} once it is in the project, {"plan"} when something is other than it was, and {"why"} when nothing was changed."""
+        self._at_home()
+        before = self.told
+        found = self.plan(choices)
+        if not found["ready"] or self.told != before:
+            return {"plan": found}
+        work, _ = self._work(choices)
+        warnings = []
+        try:
+            done = writer.write(self.doc, TITLE, work, warnings)
+        except Refused as reason:
+            return {"why": u"{}".format(reason)}
+        self.is_done = True
+        notes = []
+        if done["kept"]:
+            notes.append(u"{} on another workset, so {} hidden, too: {}.".format(
+                u"One is still" if len(done["kept"]) == 1 else u"{} are still".format(len(done["kept"])), u"it is" if len(done["kept"]) == 1 else u"they are", u", ".join(sorted(done["kept"])[:12])))
+        left = [each["name"] for each in found["templates"] if each["id"] in work.templates and not each["controls"]]
+        if left:
+            notes.append(u"{} which filters a view has, so nothing changes in {} views: {}.".format(
+                u"This view template doesn't say" if len(left) == 1 else u"These view templates don't say", u"its" if len(left) == 1 else u"their", u", ".join(left[:12])))
+        moved = [u"{} moved to the workset {}".format(counted(done["moved"], u"grid or level", u"grids and levels"), work.workset)] * bool(done["moved"])
+        sentence = u"{} set.".format(counted(done["done"], "view template")) if not moved else u"{} set, {}.".format(counted(done["done"], "view template"), moved[0])
+        return {"done": {"sentence": sentence, "notes": notes + [u"Revit says: {}".format(each) for each in sorted(set(warnings))], "failed": [{"name": name, "why": why} for name, why in done["failed"]]}}
+
+    @expose
+    def client_error(self, message="", stack=""):
+        log("Own Grids & Levels client error: {}", message or "(no message)")
+        if stack:
+            log("Own Grids & Levels client stack: {}", stack)
+        return {"logged": True}
+
+
+# -- the command -------------------------------------------------------------------------------------------
+
+def why_not_here(doc):
+    if doc is None or doc.IsFamilyDocument or doc.IsReadOnly:
+        return "Open a project that can be changed first."
+    if not doc.IsWorkshared:
+        return "This project isn't workshared. Whose grids and levels are whose is told by their workset, and without worksets nobody can tell."
+    return ""
+
+
+def main():
+    doc = revit.doc
+    why = why_not_here(doc)
+    if why:
+        forms.alert(why, title=TITLE)
+        return
+    try:
+        OwnGridsWindow(doc).show()
+    except (Refused, WebView2HostError, ValueError, IOError) as reason:
+        forms.alert(u"{}".format(reason), title=TITLE)
+
+
+if __name__ == "__main__":
+    main()

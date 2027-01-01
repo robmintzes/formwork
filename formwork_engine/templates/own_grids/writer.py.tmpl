@@ -1,0 +1,131 @@
+# -*- coding: utf-8 -*-
+"""Own Grids & Levels: the workset, the filter, and the view templates that hide with it.
+
+All of it is one step in Undo. Each view template has a transaction of its own, so that one that somebody else is editing costs the others nothing.
+"""
+from __future__ import absolute_import, division, print_function
+
+from pyrevit import DB
+from System.Collections.Generic import List
+from {{ package }} import standards
+from {{ package }}.changes import Refused, Unsure, in_one_step, in_transaction, refused
+from {{ package }}.compat import eid, eid_int
+from {{ package }}.log import log
+import {{ ns }}_owngrids_reader as reader
+
+__author__ = {{ author_literal }}
+
+
+class Work(object):
+    """What to do: ``kinds`` [reader.GRIDS, reader.LEVELS], ``workset`` the name of the one that is ours, ``makes`` whether it is still to be made, ``moves`` whether all of our grids and levels go there, ``filter`` the
+    name of the view filter, and ``templates`` [ids] that get it."""
+
+    def __init__(self, kinds, workset, makes, moves, filter, templates):
+        self.kinds, self.workset, self.makes, self.moves, self.filter, self.templates = kinds, workset, makes, moves, filter, templates
+
+
+def borrow(doc, ids):
+    """{id: why it can't be changed now}. All of them are borrowed at once and before anything is changed: Revit would take a whole transaction back for one that somebody else has. Raises Refused when the central model
+    doesn't answer."""
+    if not ids:
+        return {}
+    try:
+        got = set(eid_int(key) for key in DB.WorksharingUtils.CheckoutElements(doc, List[DB.ElementId]([eid(key) for key in sorted(ids)])))
+    except Exception as error:
+        log(u"Own Grids & Levels: nothing could be borrowed: {}", error)
+        raise Refused(u"The central model doesn't answer, so nobody can tell who is editing what. Try again later.")
+    found = {}
+    for key in ids:
+        if key not in got:
+            owner = refused(lambda: DB.WorksharingUtils.GetWorksharingTooltipInfo(doc, eid(key)).Owner)[0]
+            found[key] = u"{} is editing it.".format(owner or u"Somebody else")
+        elif DB.WorksharingUtils.GetModelUpdatesStatus(doc, eid(key)) in (DB.ModelUpdatesStatus.UpdatedInCentral, DB.ModelUpdatesStatus.DeletedInCentral):
+            found[key] = u"Somebody has changed it in the central model. Reload Latest first."
+    return found
+
+
+def to_move(doc, kinds, number):
+    """The grids and levels that aren't on a workset yet, as elements. ``number`` is its id, or None for one that is still to be made."""
+    return [each for kind in kinds for each in reader.datums(doc, kind) if each.WorksetId.IntegerValue != number]
+
+
+def _move(elements, number):
+    """Put elements on a workset: [their names] of those that Revit keeps where they are, such as a grid in a group."""
+    kept = []
+    for each in elements:
+        parameter = each.get_Parameter(DB.BuiltInParameter.ELEM_PARTITION_PARAM)
+        _, why = refused(lambda: parameter.Set(number)) if parameter is not None and not parameter.IsReadOnly else (None, u"it is read-only")
+        if why:
+            log(u"Own Grids & Levels: {} stays on its workset: {}", each.Name, why)
+            kept.append(each.Name)
+    return kept
+
+
+def _set_filter(doc, work, number):
+    """Make the filter, or make the one with that name say this."""
+    kinds = List[DB.ElementId]([DB.ElementId(reader.CATEGORIES[kind]) for kind in work.kinds])
+    rule = DB.ElementParameterFilter(DB.ParameterFilterRuleFactory.CreateNotEqualsRule(DB.ElementId(DB.BuiltInParameter.ELEM_PARTITION_PARAM), number))
+    there = reader.filter_named(doc, work.filter)
+    if there is None:
+        return DB.ParameterFilterElement.Create(doc, work.filter, kinds, rule).Id
+    there.SetCategories(kinds)
+    there.SetElementFilter(rule)
+    return there.Id
+
+
+def _hide(view, key):
+    if not view.IsFilterApplied(key):
+        view.AddFilter(key)
+    view.SetFilterVisibility(key, False)
+    return True
+
+
+def write(doc, name, work, warnings):
+    """Do it all, in one step of Undo that is called ``name``: {"moved": how many grids and levels, "kept": [names of those that stay on another workset], "failed": [(the name of a view template, why)], "done": how
+    many view templates}. Raises Refused when nothing was changed."""
+    there = dict((workset.Name, key) for key, workset in reader.worksets(doc).items())
+    if not work.makes and work.workset not in there:
+        raise Refused(u"The workset {} isn't there anymore.".format(work.workset))
+    elements = to_move(doc, work.kinds, there.get(work.workset)) if work.moves else []
+    found = reader.filter_named(doc, work.filter)
+    held = borrow(doc, set([eid_int(each.Id) for each in elements] + list(work.templates) + ([eid_int(found.Id)] if found is not None else [])))
+    if found is not None and eid_int(found.Id) in held:
+        raise Refused(u"The view filter {} can't be changed now. {}".format(work.filter, held[eid_int(found.Id)]))
+    free = [each for each in elements if eid_int(each.Id) not in held]
+    done = {"moved": 0, "kept": [each.Name for each in elements if eid_int(each.Id) in held], "failed": [], "done": 0}
+    made = {}
+
+    def first():
+        number = DB.Workset.Create(doc, work.workset).Id.IntegerValue if work.makes else there[work.workset]
+        kept = _move(free, number)
+        done["moved"], done["kept"] = len(free) - len(kept), done["kept"] + kept
+        made["filter"] = _set_filter(doc, work, number)
+
+    def all_of_it():
+        in_transaction(doc, name, first, warnings)
+        if work.workset != standards.read(doc)["workset"]:
+            standards.write(doc, dict(standards.read(doc).values, workset=work.workset), warnings)
+        for key in work.templates:
+            view = doc.GetElement(eid(key))
+            if view is None:
+                done["failed"].append((u"A view template", u"It isn't there anymore."))
+                continue
+            if key in held:
+                done["failed"].append((view.Name, held[key]))
+                continue
+            try:
+                is_done, why = refused(lambda: in_transaction(doc, name, lambda: _hide(view, made["filter"]), warnings))
+            except Unsure:
+                raise
+            except Refused as reason:
+                is_done, why = False, u"{}".format(reason)
+            if is_done:
+                done["done"] += 1
+            else:
+                done["failed"].append((view.Name, why))
+        if work.templates and not done["done"]:
+            raise Refused(u" ".join([u"No view template could be changed, so nothing was."] + sorted(set(u"{}: {}".format(*each) for each in done["failed"]))[:3]))
+    _, why = refused(lambda: in_one_step(doc, name, all_of_it))
+    if why:
+        raise Refused(u"Revit refused it: {}".format(why))
+    return done
