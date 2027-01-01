@@ -44,8 +44,7 @@ class Names(object):
 
     def __init__(self, values, firm):
         self._made = {FINISH: values["finish_name"], SLAB: values["slab_name"]}
-        own = [fold(text) for text in self._made.values()]
-        found = [(role, self._made[role]) for role in ROLES] + [(role, firm[role + "_name"]) for role in ROLES if fold(firm[role + "_name"]) not in own]
+        found = [(role, each[role + "_name"]) for each in (values, firm) for role in ROLES]
         # The one with the most of its own comes first: "{floor} Level" fits "2 Slab Level", too. Of two that are as long, the project's.
         self._read = sorted([(role,) + tuple(text.split(FLOOR)) for role, text in found], key=lambda each: -len(each[1]) - len(each[2]))
 

@@ -42,7 +42,7 @@ class NameTests(unittest.TestCase):
                 ("Level 2 FFL", FINISH, "Level 2"), ("Level 2 TOS", SLAB, "Level 2"), ("Level 2", None, "Level 2"), ("LEVEL 2 F.F.L.", FINISH, "LEVEL 2"), ("L2_ffl", FINISH, "L2"), ("Level 2 - T.O.S.", SLAB, "Level 2"),
                 ("Level 2 (TOS)", SLAB, "Level 2"), ("L2 T.O. SLAB", SLAB, "L2"), ("2nd Floor T.O. Structure", SLAB, "2nd Floor"), ("2nd Floor TO STRUCT", SLAB, "2nd Floor"), ("B1 SSL", SLAB, "B1"), ("Roof FIN FLR", FINISH, "Roof"),
                 ("Level 2 FF", FINISH, "Level 2"), ("Level 2–FFL", FINISH, "Level 2"), ("FFL", FINISH, ""), ("TOS", SLAB, ""), ("", None, ""), (None, None, ""), ("Muffin", None, "Muffin"), ("Coffin", None, "Coffin"), ("Level 2 TOSCA", None, "Level 2 TOSCA"),
-                ("  Level 2  FFL ", FINISH, "Level 2"), ("FFL Level 2", None, "FFL Level 2"), ("Étage 2 FFL", FINISH, "Étage 2")):
+                ("  Level 2  FFL ", FINISH, "Level 2"), ("FFL Level 2", None, "FFL Level 2"), ("_Level 2 TOS", SLAB, "_Level 2"), ("Étage 2 FFL", FINISH, "Étage 2")):
             self.assertEqual(NAMES.split(name), (role, floor), name)
 
     def test_names_of_the_firms_own(self) -> None:
@@ -85,7 +85,7 @@ class NameTests(unittest.TestCase):
         self.assertEqual([touching.reads_back(floor, FINISH) for floor in ("2", "Roof")], [True, False])
 
     def test_what_somebody_types(self) -> None:
-        for text, floor in (("Level 2", "Level 2"), (" Level 2 ", "Level 2"), ("Level 2 FFL", "Level 2"), ("Level 2 TOS_", "Level 2"), ("Level 2 -", "Level 2"), ("FFL", ""), ("", ""), (None, ""), ("--", "")):
+        for text, floor in (("Level 2", "Level 2"), (" Level 2 ", "Level 2"), ("-Level 2", "Level 2"), ("(-)", ""), ("Level 2 FFL", "Level 2"), ("Level 2 TOS_", "Level 2"), ("Level 2 -", "Level 2"), ("FFL", ""), ("", ""), (None, ""), ("--", "")):
             self.assertEqual(NAMES.floor_typed(text), floor)
 
     def test_a_name_is_read_as_it_was_made(self) -> None:
@@ -137,6 +137,9 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(self.here(2, level(1, "Level 2 TOS", 15), level(2, "Level 3", 14)), None)
         self.assertEqual(self.here(2, level(1, "Lobby", 14, [7]), level(2, "LEVEL 2 TOS", 14, [7])), 2, "of two, the one with the floor's name")
         self.assertEqual(self.here(2, level(1, "Lobby", 14, [8])), None, "it monitors another model")
+        self.assertEqual(self.here(plan.Linked(7, 9, "TOS", 3), level(1, "FFL", 3)), None, "neither says which floor it is")
+        theirs = [plan.Linked(7, 1, "LEVEL 2 TOS", 14), plan.Linked(7, 2, "LEVEL 2 FFL", 14.5)]
+        self.assertEqual(plan.here_for(theirs[0], [level(1, "Lobby", 14, [7]), level(2, "Level 2", 14, [7])], theirs, NAMES, say)[0].id, 2, "their finish of that floor is at another height")
 
     def test_when_nobody_can_tell(self) -> None:
         """Revit only says which model a level monitors."""
@@ -152,7 +155,7 @@ class LinkTests(unittest.TestCase):
     def test_one_that_is_called_like_it_at_another_height(self) -> None:
         self.assertEqual(self.here(2, level(1, "A-LEVEL 2 TOS", 13, [7]), level(2, "LEVEL 20", 13, [7])), "A-LEVEL 2 TOS here is called like it and monitors that model, but is at 13' and not at 14'. Select the one here if that is the floor.")
         for number, found, why in (
-                (0, [level(1, "LEVEL 1 MEZZ TOS", 8, [7]), level(2, "LEVEL 1 TOS", 1, [7])], "LEVEL 1 TOS here"), (2, [level(1, "SUBLEVEL 2", 13, [7])], None), (2, [level(1, "LEVEL 2 LOBBY", 13, [7]), level(2, "LEVEL 2 TOS", 12, [7])], "LEVEL 2 TOS here"),
+                (0, [level(1, "LEVEL 1 MEZZ TOS", 8, [7]), level(2, "LEVEL 1 TOS", 1, [7])], "LEVEL 1 TOS here"), (2, [level(1, "SUBLEVEL 2", 13, [7])], None), (2, [level(1, "LEVEL 20", 13, [7])], None), (2, [level(1, "LEVEL 2 LOBBY", 13, [7]), level(2, "LEVEL 2 TOS", 12, [7])], "LEVEL 2 TOS here"),
                 (0, [level(1, "LEVEL 1 A", 9, [7])], None), (plan.Linked(7, 9, " ", 3), [level(1, "a", 5, [7])], None), (plan.Linked(7, 9, "L(1) + é", 3), [level(1, "A L(1) + é TOS", 5, [7])], "A L(1) + é TOS here"), (0, [], None)):
             said = self.here(number, *found)
             self.assertEqual(said and said[:len(why or "")], why, found)

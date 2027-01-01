@@ -18,10 +18,10 @@ Makes both levels of a new floor: the finish level, and the slab level below it.
   in Undo.
 - **The distance** between the two levels comes from a global parameter, such as Finish Floor Offset. The new levels are tied to it by a dimension in this view, so that they follow when it changes. A project without one can use another
   global parameter, have one made, or do with a distance that you type. Then the levels aren't tied to each other.
-- **A level that is there never moves.** The tool looks again at all heights when it is done, and takes everything back when one is another.
-- **Heads:** a level gets the head that has the firm's word in its name, such as AFF. When a project has none, or several, the level keeps the head that it has, and the window says so.
+- **A level that is there never moves.** The tool looks again at the heights of all levels in the project when it is done, and takes everything back when one is another.
+- **Heads:** a level gets the head that has the firm's word in its name, such as AFF. When a project has none, or several, the new levels have the head of the one that you selected, and the window says so.
 - **Linked models:** levels of a linked model can be picked, too. The new ones here don't monitor them. When you want that, use Revit's own Copy/Monitor first, and then this tool on the levels that it makes.
-- **Workshared projects:** the tool borrows the levels before it changes them. What somebody else is editing stays as it is, and the window says who has it.
+- **Workshared projects:** new levels go to the workset of the one that you selected, or, when that is in a linked model, to your firm's workset for levels.
 - **Undo** takes all of it back in one step.
 - **A height that you click** is taken exactly, though the field shows it rounded.
 - **Nothing is made on top of another level.** To give a level that is there its name and its other level, use Add Finish Levels or Add Slab Levels.
@@ -38,11 +38,12 @@ code and its window with Add Finish Levels and Add Slab Levels.
 
 **Live check before production,** in a copy of a project with levels, a linked model and a global parameter for the distance:
 
+- **First of all,** change the global parameter afterwards: which of the two levels moves, and is that the one that should?
+- Does a new level monitor the linked model, when the one that it was copied from does? The tool says so when it does.
 - A pair above and one below the level that was selected: clicked, clicked on a snap, and typed. Are both as long as that one, with their bubbles?
 - An elevation without a work plane: is it without one again afterwards?
 - A level in a linked model as the one to take the length from: in a link that is moved up, and one that is turned.
 - A project whose level heads have other names, and one without the global parameter: choose another one, have one made, and type a distance.
 - Names of the project's own: does somebody else see them after synchronizing? Do they survive a detached copy, and an upgrade to the next version of Revit?
-- A workshared project: a level that somebody else has, a workset that somebody is editing, and one that isn't there.
-- Change the global parameter afterwards: does the new level follow, and does the one from before stay where it is?
+- A workshared project: a level that somebody else has, a workset that somebody is editing, and one that isn't there. A detached copy of it.
 - Revit 2022 to 2027, and light and dark icons.
