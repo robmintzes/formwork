@@ -56,7 +56,7 @@ class Names(object):
         for role in (SLAB, FINISH):
             found = _GENERAL[role].search(folded)
             if found:
-                return role, name[:found.start()].rstrip(SEPARATORS).strip()
+                return role, name[:found.start()]
         return None, name
 
     @staticmethod

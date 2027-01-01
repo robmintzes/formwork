@@ -53,6 +53,9 @@ class NameTests(unittest.TestCase):
         self.assertEqual(rockwell.split("Level 2 TOS (Host Walls & Doors)"), (SLAB, "Level 2"))
         self.assertEqual(rockwell.split("Level 2 TOS"), (SLAB, "Level 2"), "the firm's own from before the project had others")
         self.assertEqual(rockwell.name_for("Level 2", SLAB), "Level 2 TOS (HOST WALLS & DOORS)")
+        german = names.Names({"finish_name": "{floor} FIN", "slab_name": "{floor} SSL"}, {"finish_name": "{floor} Fertig", "slab_name": "{floor} Rohbau"})
+        self.assertEqual([german.split(name) for name in ("EG Fertig", "EG Rohbau", "EG FIN")], [(FINISH, "EG"), (SLAB, "EG"), (FINISH, "EG")], "what was there before the project chose others")
+        self.assertEqual(named("L{floor}L", "S{floor}S").split("L"), (None, "L"), "nothing is left for the floor")
 
     def test_a_name_that_is_part_of_the_other(self) -> None:
         for finish, slab in (("{floor} Level", "{floor} Slab Level"), ("{floor} Slab Level", "{floor} Level")):
@@ -108,6 +111,8 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(self.here(2, level(1, "Two", 14, [7]), level(2, "LEVEL 2", 14)), [1], "the one that monitors it")
         self.assertEqual(self.here(2, level(1, "A-LEVEL 2 TOS", 13, [7]), level(2, "LEVEL 20", 13, [7])), [1], "or that monitors the model and is called like it")
         self.assertEqual(self.here(0, level(1, "LEVEL 1 MEZZ TOS", 8, [7]), level(2, "LEVEL 1 TOS", 1, [7])), [2], "the mezzanine is another floor")
+        self.assertEqual(self.here(2, level(1, "SUBLEVEL 2", 13, [7])), [], "whole words only")
+        self.assertEqual(self.here(2, level(1, "LEVEL 2 LOBBY", 13, [7]), level(2, "LEVEL 2 TOS", 12, [7])), [2], "rather the one with just that name")
         self.assertEqual(self.here(0, level(1, "LEVEL 1 A", 9, [7])), [], "it is at the height of the mezzanine")
         self.assertEqual(self.here(2, level(1, "Level 2 TOS", 14)), [1], "or the same floor at the same height")
         self.assertEqual(self.here(2, level(1, "Level 2 TOS", 15), level(2, "Level 3", 14)), [])
@@ -150,6 +155,10 @@ class FloorTests(unittest.TestCase):
     def test_its_other_level_is_somewhere_else(self) -> None:
         made = self.one(level(1, "Level 2", 14), level(2, "Level 2 FFL", 15))
         self.assertEqual((made.partner, made.makes_partner, made.renames, made.notes), (None, False, True, ["Its finish level Level 2 FFL is at 15' and not at 14.5'. It stays there."]))
+
+    def test_one_with_the_floors_name_somewhere_else(self) -> None:
+        made = self.one(level(1, "Level 2 TOS", 14), level(2, "level 2", 30))
+        self.assertEqual((made.makes_partner, made.notes), (True, []), "nothing says that it is the finish")
 
     def test_two_that_could_be_it(self) -> None:
         made = self.one(level(1, "Level 2", 14), level(2, "Level 2 FFL", 14.5), level(3, "LEVEL 2 F.F.", 14.6))
@@ -212,6 +221,7 @@ class ViewTests(unittest.TestCase):
     def test_views_that_keep_their_name(self) -> None:
         self.assertEqual(self.views(("Level 2", "FloorPlan", 5, False, None)), ([], []))
         self.assertEqual(self.views(("Level 2", "FloorPlan", 5, True, None), ("level 2 tos", "FloorPlan", 9, True, None)), ([], ["The view Level 2 keeps its name, because there is one called Level 2 TOS already."]))
+        self.assertEqual(self.views(("Level 2", "FloorPlan", 5, True, None), ("LEVEL 2", "FloorPlan", 5, True, None))[0], [(0, "Level 2 TOS")], "only one of them can have it")
         self.assertEqual(self.views(("Level 2", "AreaPlan", 5, True, 1), ("Level 2", "AreaPlan", 5, True, 2))[0], [(0, "Level 2 TOS"), (1, "Level 2 TOS")], "in two area schemes they can be called the same")
 
 

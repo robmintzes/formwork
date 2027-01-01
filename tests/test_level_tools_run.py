@@ -101,6 +101,9 @@ class FinishTests(LevelsCase):
         self.assertEqual(sorted((each.Name, each.ViewType) for each in self.doc.elements.values() if isinstance(each, revit_levels.ViewPlan)),
                          [("Finish Plan", "FloorPlan"), ("Level 1", "FloorPlan"), ("Level 2 TOS", "CeilingPlan"), ("Level 2 TOS", "FloorPlan")])
         self.assertEqual(self.doc.steps, ["Add Finish Levels"])
+        revit_levels.ViewPlan(self.doc, "Penthouse", "FloorPlan", self.doc.level("Penthouse"), template=True)
+        revit_levels.ViewPlan(self.doc, "Penthouse", "CeilingPlan", self.doc.level("Penthouse"), primary=self.doc.section)
+        self.assertEqual(self.open("finish", "Penthouse").plan(OFFSET)["views"], 0, "a template, and one that depends on another")
         self.run_it("finish", "Level 1")
         self.assertIn("Level 1", [each.Name for each in self.doc.elements.values() if isinstance(each, revit_levels.ViewPlan)])
 
@@ -120,8 +123,9 @@ class FinishTests(LevelsCase):
 
     def test_a_name_that_revit_refuses(self) -> None:
         self.doc.refuses_name = "Level 1 FFL"
-        done = self.run_it("finish", "Level 1", "Level 2")
+        done = self.run_it("finish", "Level 1", "Level 2", views=True)
         self.assertEqual((done["failed"], sorted(self.new())), ([{"name": "Level 1", "why": "This name is reserved."}], ["Level 2 FFL", "Level 2 TOS"]))
+        self.assertIn("Level 1", [each.Name for each in self.doc.elements.values() if isinstance(each, revit_levels.ViewPlan)])
         choices = {**OFFSET, "floor": "Level 1", "height": "20'"}
         self.doc.level("Level 1")._name = "Ground"
         window = self.open("pair", "Level 2 TOS")
@@ -136,6 +140,23 @@ class FinishTests(LevelsCase):
             self.assertEqual(window.execute(OFFSET), {"why": "Revit says no."})
         self.assertEqual((self.doc.levels(), self.doc.steps), (self.before, []))
         self.assertIn("done", window.execute(OFFSET), "it can be tried again")
+
+    def test_when_revit_doesnt_say_that_all_is_taken_back(self) -> None:
+        window = self.open("finish", "Level 1", "Level 2")
+        window.plan(OFFSET)
+        tries = []
+
+        def unsure(*args, **more):
+            tries.append(1)
+            raise self.tool.writer.Unsure("Look at the project.")
+        with mock.patch.object(self.tool.writer, "in_transaction", unsure):
+            self.assertEqual((window.execute(OFFSET), len(tries)), ({"why": "Look at the project."}, 1), "no other floor is tried then")
+
+    def test_a_level_that_changes_at_that_very_moment(self) -> None:
+        window = self.open("finish", "Level 2")
+        window.plan(OFFSET)
+        with mock.patch.object(self.tool.writer, "borrow", lambda doc, ids: setattr(doc.level("Level 2"), "_name", "Level 2A") or {}):
+            self.assertEqual(window.execute(OFFSET), {"why": "Level 2 has changed since the window looked."})
 
     def test_a_level_never_moves(self) -> None:
         """The label of a dimension moves what is tied to it when the distance is another one."""
@@ -277,6 +298,7 @@ class DistanceTests(LevelsCase):
                           ({"typed": "-4\""}, "The distance has to be more than nothing."), ({"typed": "2000'"}, "The distance has to be more than nothing."), ({"parameter": "Gone"}, "The global parameter Gone isn't there anymore.")):
             found = window.plan({"distance": sent})
             self.assertEqual((found["problem"], found["ready"], found["rows"]), (why, False, []))
+            self.assertIsNone(window.lengths.read(None))
             self.assertIn("plan", window.execute({"distance": sent}))
 
 
@@ -304,6 +326,8 @@ class NamesTests(LevelsCase):
         window.plan(OFFSET)
         window.keep_names({**window.init_data()["names"]["values"], "finish_name": "{floor} FIN"})
         self.assertIn("plan", window.execute(OFFSET), "the page hasn't shown that yet")
+        window.keep_names({**window.init_data()["names"]["values"], "workset": "Grids"})
+        self.assertIn("plan", window.execute(OFFSET), "also when nothing in the list is another")
 
 
 class PairTests(LevelsCase):
@@ -337,6 +361,8 @@ class PairTests(LevelsCase):
         window.pick_height()
         self.assertEqual(window.plan({**OFFSET, "floor": "Level 4", "height": "20'"})["pair"]["heights"][0], "34' - 0\"")
         self.assertIsNone(window.pick_height()["height"], "Esc")
+        window.execute({**OFFSET, "floor": "Level 4", "height": "20'"})
+        self.assertEqual(self.new()["Level 4 FFL"], 34.0, "what is typed counts, and not the click before it")
 
     def test_a_view_without_a_work_plane(self) -> None:
         self.doc.ActiveView = self.doc.elevation
@@ -355,6 +381,7 @@ class PairTests(LevelsCase):
         self.window.plan(choices)
         self.window.execute(choices)
         self.assertEqual((self.new(), self.doc.level("Bulkhead TOS").extent), ({"Bulkhead TOS": round(132 - THIRD, 6), "Bulkhead FFL": 132.0}, 200.0))
+        self.assertNotIn("8mm Head", [each.Name for each in self.doc.elements.values() if isinstance(each, revit_levels.LevelType)])
 
     def test_the_picked_level_moves_meanwhile(self) -> None:
         window, choices = self.open("pair", "Level 2"), {**OFFSET, "floor": "Level 4", "height": "20'"}

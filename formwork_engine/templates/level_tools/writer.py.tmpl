@@ -206,8 +206,6 @@ def _floor(doc, floor, setup, twin):
         _expect(level, floor.picked.z)
         _expect(partner, floor.partner_z)
     _put_away_heads(doc, done)
-    if not (done.renamed or done.made or done.headed):
-        raise Refused(u"There was nothing to change.")
     return done
 
 
@@ -217,8 +215,6 @@ def _parameter(doc, name):
 
 def _make_parameter(doc, setup):
     """Make the global parameter for the distance."""
-    if DB.GlobalParametersManager.FindByName(doc, setup.parameter) != DB.ElementId.InvalidElementId:
-        raise Refused(u"There is a global parameter {} already.".format(setup.parameter))
     parameter = DB.GlobalParameter.Create(doc, setup.parameter, DB.SpecTypeId.Length)
     parameter.SetValue(DB.DoubleParameterValue(setup.distance))
 

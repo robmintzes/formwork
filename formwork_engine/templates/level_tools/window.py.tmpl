@@ -215,10 +215,9 @@ class LevelsWindow(WebToolWindow):
     def _views(self, rows):
         """plan.view_names for the levels that get another name."""
         renamed = {}
-        for floor, state in rows:
-            if state == "change":
-                renamed.update(dict([(floor.source.id, (floor.source.name, floor.name))] if floor.renames else []))
-                renamed.update(dict([(floor.partner.id, (floor.partner.name, floor.partner_name))] if floor.partner_renames else []))
+        for floor, _ in rows:
+            renamed.update(dict([(floor.source.id, (floor.source.name, floor.name))] if floor.renames else []))
+            renamed.update(dict([(floor.partner.id, (floor.partner.name, floor.partner_name))] if floor.partner_renames else []))
         return plan.view_names(reader.plan_views(self.doc), renamed) if renamed else ([], [])
 
     def _look(self, choices):
