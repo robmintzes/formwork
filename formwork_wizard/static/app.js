@@ -1014,6 +1014,7 @@ const SURFACES = [
   ['level-pair', 'Level Pair', 'Makes a new finish level and the slab level below it, named as you say under Revit standards, with the extents of a level that is there. Requires the web tool host and the tool UI kit.'],
   ['add-finish-levels', 'Add Finish Levels', 'Gives slab levels your names and heads, and adds the finish level above each. Takes levels from linked models, too. Requires the web tool host and the tool UI kit.'],
   ['add-slab-levels', 'Add Slab Levels', 'The same the other way around: finish levels are there, and get the slab level below them. Requires the web tool host and the tool UI kit.'],
+  ['own-grids-levels', 'Show Own Grids & Levels Only', 'Has view templates hide the grids and levels of linked models, and show only yours. The button has your short name on it. Requires the web tool host and the tool UI kit.'],
   ['3d-by-selection', '3D by Selection', 'Makes a 3D view with a section box around what is selected, also in linked models, and opens it. Requires the web tool host and the tool UI kit.'],
   ['3d-by-workset', '3D by Workset', 'Makes a 3D view for each workset you check. After EF-Tools, so this one tool is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],
   ['3d-by-scope-box', '3D by Scope Box', 'Makes a 3D view for each scope box you check, with a section box in the same place. It is one tool with 3D by Workset, so it is under GPL-3.0; the rest of your toolbar is not. Requires the web tool host and the tool UI kit.'],

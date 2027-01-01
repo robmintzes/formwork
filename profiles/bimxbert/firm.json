@@ -143,6 +143,7 @@
     "level-pair",
     "add-finish-levels",
     "add-slab-levels",
+    "own-grids-levels",
     "3d-by-selection",
     "3d-by-workset",
     "3d-by-scope-box",

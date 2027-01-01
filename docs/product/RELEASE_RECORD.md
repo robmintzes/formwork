@@ -1279,9 +1279,28 @@ the source. Written into `formwork_engine/adapters/web_host.py` and
 - **Verification:** `tests/test_level_tools_rules.py`; `tests/test_level_tools_run.py` on a stand-in for Revit; `tests/test_level_tools_page.py`; `tests/test_revit_standards.py` for the names; its Python on pyRevit's IronPython on both .NET runtimes.
   **The port has not been run in Revit.**
 
+## R36 - Show Own Grids & Levels Only (2026-12-31)
+
+- **Authorization:** Rob, 2026-12-30 ("yes, but needs to be able to be adapted for other firms' settings") and 2026-12-31, for the way ([design](specs/revit-standards.md)). MIT: no third-party code in it.
+- **Source checkout:** `design-technology`, commit `59d4294a00abc9bcef94b193bee0c85322c6af7f`. Every file and where it
+  went is in [source-parity.json](source-parity.json) (entry R36). SHA-256:
+  - `cleanup_dialog.py`: `61ec11ce27320d41e92af4631d2b774a595b9e664e7e0dccccc3684fb5c7cbd9`
+  - `script.py`: `55a67fa848cd52d27efe958eeeff553c886b8a41aee0172f32486ba5ca5765d8`
+- **Kept:** grids, levels or both; a workset that is there or a new one, and moving the project's grids and levels to it; a filter that is made or changed; view templates that are chosen from a list.
+- **Changed, for other firms:** the firm's short name is on the button, in the new workset and in the filter. Rockwell's are "RG-Levels and Grids" and "03-COO_Hide Non-RG Levels & Grids". The workset that it begins with is the one from
+  `revit_standards` or the project's own, and the project remembers a new one, so that the level tools put levels there.
+- **Changed:** the window looks into the linked models and says which have a workset of the same name. Revit goes by that name, so their grids would still show. The source doesn't say it. An investigation in design-technology
+  (2026-09-15) found it for rules on text; this filter has a number, as the source's does, so it is the first thing to look at in Revit.
+- **Changed:** the window says when a filter of that name is there, and which views have it, and which view templates leave filters to their views. Those changed nothing without a word in the source.
+- **Changed:** grids and levels move all or not at all, and not when an older view filter would hide them on their new workset. In the source, what couldn't move stayed behind, and was hidden.
+  The window names the views that don't show the workset.
+- **Not taken:** two filters at once, one for grids and one for levels. Run the tool twice: each has a name of its own.
+- **Changed:** each view template is a transaction of its own, and all of it is one step in Undo. What somebody else is editing is found out before.
+- **Verification:** `tests/test_own_grids.py` on a stand-in for Revit; `tests/test_own_grids_page.py`; its Python compiled on pyRevit's IronPython on both .NET runtimes. **The port has not been run in Revit.**
+
 ## Not imported (remaining material)
 
-Rockwell Group `design-technology` repository: beyond R05 to R29 and R31 to R35, reference only
+Rockwell Group `design-technology` repository: beyond R05 to R29 and R31 to R36, reference only
 (ADR 0005). From the BIMxBert ZIP: React/JSX components,
 provisional XAML, uploads (RGDT sources), PDFs, exploratory boards, and
 `support.js`.

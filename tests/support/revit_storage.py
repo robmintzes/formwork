@@ -139,10 +139,19 @@ class Transaction(_Change):
 
 
 class TransactionGroup(_Change):
+    """A step in Undo. One inside another is a part of it."""
     IsFailureHandlingForcedModal = False
 
+    def Start(self):
+        self.first = len(self.doc.steps)
+        return super().Start()
+
+    def RollBack(self):
+        del self.doc.steps[self.first:]
+        return super().RollBack()
+
     def Assimilate(self):
-        self.doc.steps.append(self.name)
+        self.doc.steps[self.first:] = [self.name]
         return self._end("Committed")
 
 

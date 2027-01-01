@@ -100,6 +100,7 @@ Rob, 2026-12-30, on the 15 buttons that were left:
 12. **Level Pair, Add Finish Levels, Add Slab Levels** (R35, `robmintzes/level-tools`, on top of Custom Spot Elevation): names, heads, global parameter and workset are the firm's now, set in the wizard, and a project can differ. In Revit,
    look first at which level of a floor moves when the global parameter changes: if it can be the older one even when it is pinned, the dimension between them has to go. Then at whether the hidden record with a project's names survives
    synchronizing, and at the length of the copied levels.
+13. **Show Own Grids & Levels Only** (R36, `robmintzes/firm-grids`, on top of the level tools): in Revit, look first at whether a filter on a workset goes by its name in linked models. All of the tool stands on that.
 
 ## Incremental Edit Log
 
@@ -179,3 +180,5 @@ Rob, 2026-12-30, on the 15 buttons that were left:
   Claude Fable 5.2 (both rounds).
 - 2026-12-31: Revit standards (the wizard's step, `firm.json`, the project's own record) and the three level tools. The design by Opus, approved by Rob; the Python side, the stand-in Revit and the fixes by Opus; the page by Claude Sonnet 5.6. Code
   reviewed by GPT-6.3 Astra (both rounds, 12 and 8 findings) and Gemini 4 Neon (11); interface by Claude Fable 5.2 (both rounds). Both code reviewers said no to the first version. No other model has seen the fixes of the second code round.
+- 2026-12-31: Show Own Grids & Levels Only. The Python side, the stand-in Revit and the fixes by Opus; the page by a second Claude Sonnet 5.6. Code reviewed by GPT-6.3 Astra (both rounds, 8 and 5 findings) and Gemini 4 Neon (11); interface by
+  Claude Fable 5.2 (both rounds). Both code reviewers said no to the first version. No other model has seen the fixes of the second code round.
